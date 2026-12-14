@@ -13,12 +13,25 @@ from rich.table import Table
 from bookmark_memory.capture.dedup import run_deduplication
 from bookmark_memory.capture.html_import import import_bookmarks_html_file
 from bookmark_memory.capture.pipeline import CapturePipeline
+from bookmark_memory.catalog.curation import (
+    export_bookmark_markdown,
+    import_human_note_from_markdown,
+    inspect_bookmark,
+)
+from bookmark_memory.catalog.search import SearchFilters, reindex_fts, search_bookmarks
+from bookmark_memory.catalog.topics import (
+    assign_topic,
+    create_or_get_topic,
+    list_topics,
+    unassign_topic,
+)
 from bookmark_memory.domain.contracts import (
     RelatorioExecucao,
     RoteiroSpec,
     export_json_schemas,
     load_structured_file,
 )
+from bookmark_memory.domain.enums import CaptureStatus, PrivacyClass
 from bookmark_memory.domain.privacy import classify_url_privacy
 from bookmark_memory.domain.url_norm import normalize_url
 from bookmark_memory.storage.cas import ContentAddressedStore
@@ -33,7 +46,9 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 schemas_app = typer.Typer(help="Exportação e inspeção dos JSON Schemas versionados.")
+topic_app = typer.Typer(help="Gestão de tópicos curados e atribuições a favoritos.")
 app.add_typer(schemas_app, name="schemas")
+app.add_typer(topic_app, name="topic")
 
 console = Console()
 
@@ -244,6 +259,237 @@ def cmd_deduplicate(
     console.print(f"  Matches canônicos:      {summary.canonical_matches}")
     console.print(f"  Matches texto exato:    {summary.exact_text_matches}")
     console.print(f"  Matches SimHash:        {summary.simhash_matches}")
+
+
+@app.command("search")
+def cmd_search(
+    query: Annotated[str | None, typer.Argument()] = None,
+    topic: Annotated[str | None, typer.Option("--topic")] = None,
+    tech: Annotated[str | None, typer.Option("--tech")] = None,
+    privacy: Annotated[PrivacyClass | None, typer.Option("--privacy")] = None,
+    status: Annotated[CaptureStatus | None, typer.Option("--status")] = None,
+    only_relevant: Annotated[bool, typer.Option("--only-relevant")] = False,
+    min_confidence: Annotated[int | None, typer.Option("--min-confidence")] = None,
+    include_mirrors: Annotated[bool, typer.Option("--include-mirrors")] = False,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Consulta a memória operacional com FTS5 (BM25) e filtros estruturados."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    hits = search_bookmarks(
+        repo,
+        SearchFilters(
+            query=query,
+            topic=topic,
+            tech=tech,
+            privacy_class=privacy,
+            capture_status=status,
+            only_relevant=only_relevant,
+            min_confidence=min_confidence,
+            deduplicate_groups=not include_mirrors,
+            limit=limit,
+        ),
+    )
+    if not hits:
+        console.print("[yellow]Nenhum resultado encontrado.[/yellow]")
+        return
+
+    table = Table(title=f"Resultados ({len(hits)})")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Título / URL")
+    table.add_column("Priv.", style="magenta")
+    table.add_column("Status")
+    table.add_column("Tópicos")
+    table.add_column("Trecho")
+    for hit in hits:
+        title_cell = f"{hit.title}\n[dim]{hit.normalized_url}[/dim]"
+        if hit.mirror_count:
+            title_cell += f" [dim](+{hit.mirror_count} espelhos)[/dim]"
+        table.add_row(
+            hit.bookmark_id,
+            title_cell,
+            hit.privacy_class.value,
+            hit.capture_status.value,
+            ", ".join(hit.topics) or "-",
+            hit.snippet[:120],
+        )
+    console.print(table)
+
+
+@app.command("show")
+def cmd_show(
+    bookmark_id: Annotated[str, typer.Argument()],
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Exibe o dossiê completo de um favorito (fontes, snapshots, tópicos e avaliação)."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        dossier = inspect_bookmark(repo, bookmark_id)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    console.print(f"[bold cyan]{dossier.bookmark_id}[/bold cyan] — {dossier.normalized_url}")
+    console.print(
+        f"  Privacidade: {dossier.privacy_class.value} | "
+        f"Captura: {dossier.capture_status.value} | "
+        f"Snapshots: {len(dossier.snapshots)} | "
+        f"Sínteses: {dossier.synthesis_count}"
+    )
+    if dossier.topics:
+        console.print("  Tópicos:     " + ", ".join(t["slug"] for t in dossier.topics))
+    if dossier.user_evaluation:
+        ev = dossier.user_evaluation
+        console.print(
+            f"  Avaliação:   confiança={ev['confidence_level']} "
+            f"relevante={bool(ev['still_relevant'])} origem={ev['source_origin']}"
+        )
+        if ev["why_saved"]:
+            console.print(f"  Por quê:     {ev['why_saved']}")
+    if dossier.mirrors:
+        console.print(
+            f"  Espelhos:    {len(dossier.mirrors)} no grupo {dossier.duplicate_group_id}"
+        )
+
+
+@topic_app.command("create")
+def cmd_topic_create(
+    name: Annotated[str, typer.Argument()],
+    description: Annotated[str, typer.Option("--description")] = "",
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Cria (ou obtém) um tópico curado por humano."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    topic = create_or_get_topic(repo, name=name, description=description, curated_by_human=True)
+    console.print(f"[green]Tópico pronto:[/green] {topic.slug} ({topic.name})")
+
+
+@topic_app.command("list")
+def cmd_topic_list(
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Lista todos os tópicos cadastrados e suas contagens."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    topics = list_topics(repo)
+    if not topics:
+        console.print("[yellow]Nenhum tópico cadastrado.[/yellow]")
+        return
+    table = Table(title="Tópicos")
+    table.add_column("Slug", style="cyan")
+    table.add_column("Nome")
+    table.add_column("Curado")
+    table.add_column("Favoritos", justify="right")
+    for t in topics:
+        table.add_row(
+            t.slug, t.name, "humano" if t.curated_by_human else "ia", str(t.bookmark_count)
+        )
+    console.print(table)
+
+
+@topic_app.command("assign")
+def cmd_topic_assign(
+    bookmark_id: Annotated[str, typer.Argument()],
+    topic_slug: Annotated[str, typer.Argument()],
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Associa manualmente um tópico a um favorito."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        assign_topic(repo, bookmark_id=bookmark_id, topic_slug=topic_slug, assigned_by="human")
+    except (KeyError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Tópico {topic_slug!r} associado a {bookmark_id}.[/green]")
+
+
+@topic_app.command("unassign")
+def cmd_topic_unassign(
+    bookmark_id: Annotated[str, typer.Argument()],
+    topic_slug: Annotated[str, typer.Argument()],
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Remove associação de um tópico a um favorito."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    removed = unassign_topic(repo, bookmark_id=bookmark_id, topic_slug=topic_slug)
+    if removed:
+        console.print(f"[green]Tópico {topic_slug!r} removido de {bookmark_id}.[/green]")
+    else:
+        console.print("[yellow]Associação não encontrada.[/yellow]")
+
+
+@app.command("evaluate")
+def cmd_evaluate(
+    bookmark_id: Annotated[str, typer.Argument()],
+    why: Annotated[str, typer.Option("--why", help="Por que este favorito foi salvo.")],
+    confidence: Annotated[int | None, typer.Option("--confidence", min=1, max=5)] = None,
+    relevant: Annotated[bool, typer.Option("--relevant/--obsolete")] = True,
+    notes: Annotated[str, typer.Option("--notes")] = "",
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Registra avaliação humana soberana para um favorito (nunca sobrescrita por IA)."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    repo.save_user_evaluation(
+        bookmark_id=bookmark_id,
+        why_saved=why,
+        confidence_level=confidence,
+        still_relevant=relevant,
+        personal_notes=notes,
+        source_origin="cli",
+    )
+    console.print(f"[green]Avaliação humana salva para {bookmark_id}.[/green]")
+
+
+@app.command("export-md")
+def cmd_export_md(
+    bookmark_id: Annotated[str, typer.Argument()],
+    out_dir: Annotated[Path, typer.Option("--out-dir")] = Path("exports/markdown"),
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Exporta espelho Markdown de uma via (compatível com Obsidian) para um favorito."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        path = export_bookmark_markdown(repo, bookmark_id, out_dir)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Espelho Markdown gerado em:[/green] {path}")
+
+
+@app.command("import-note")
+def cmd_import_note(
+    file_path: Annotated[Path, typer.Argument(exists=True, readable=True)],
+    bookmark_id: Annotated[str | None, typer.Option("--bookmark-id")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Importa explicitamente edição humana de um arquivo Markdown/Obsidian para a base."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        res = import_human_note_from_markdown(repo, file_path, bookmark_id=bookmark_id)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Nota humana importada para {res.bookmark_id}[/green]")
+    console.print(f"  Origem registrada: {res.source_origin}")
+
+
+@app.command("reindex-fts")
+def cmd_reindex_fts(
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Reconstrói o índice FTS5 a partir das extrações salvas no SQLite."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    count = reindex_fts(repo)
+    console.print(f"[green]Índice FTS5 reconstruído com {count} extrações.[/green]")
 
 
 if __name__ == "__main__":

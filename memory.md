@@ -18,4 +18,4 @@
 - Vocabulário: roteiro = especificação produzida aqui; skill = artefato do harness.
 
 ## Estado
-Etapa 1 (Fundação) e Etapa 2 (Captura) concluídas e verificadas com testes automatizados e lint limpo. Licença GNU GPLv3 (`LICENSE`) e `README.md` adicionados. Push para o GitHub pendente de autenticação/identidade git do usuário. Próxima etapa: Etapa 3 (Catálogo e busca: FTS5 BM25 + filtros estruturados, tópicos e avaliação do usuário).
+Etapa 1 (Fundação), Etapa 2 (Captura) e Etapa 3 (Catálogo e busca) concluídas e verificadas com testes automatizados e lint limpo. Repositório público publicado no GitHub em `https://github.com/ph7ti/Bookmark_to_memory` sob GPLv3. Próxima etapa: Etapa 4 (Síntese: provedores locais/remotos OpenAI-compatible, roteamento com hard gate de privacidade, proveniência, versionamento e benchmark de qualificação de modelos locais).

@@ -50,6 +50,13 @@ from bookmark_memory.domain.enums import (
 from bookmark_memory.domain.privacy import PrivacyPolicyViolation, classify_url_privacy
 from bookmark_memory.domain.trust import TrustTransitionError
 from bookmark_memory.domain.url_norm import normalize_url
+from bookmark_memory.reports.service import (
+    ReportAlreadyExistsError,
+    ingest_report_file,
+    list_execution_reports,
+    render_feedback_markdown,
+    summarize_roteiro_feedback,
+)
 from bookmark_memory.roteiros.exporter import export_roteiro_bundle
 from bookmark_memory.roteiros.generator import generate_roteiro_from_bookmarks
 from bookmark_memory.roteiros.review import (
@@ -73,9 +80,11 @@ app = typer.Typer(
 schemas_app = typer.Typer(help="Exportação e inspeção dos JSON Schemas versionados.")
 topic_app = typer.Typer(help="Gestão de tópicos curados e atribuições a favoritos.")
 roteiro_app = typer.Typer(help="Geração, revisão humana e exportação de roteiros (`roteiro.v1`).")
+report_app = typer.Typer(help="Ingestão e auditoria de relatórios externos (`relatorio.v1`).")
 app.add_typer(schemas_app, name="schemas")
 app.add_typer(topic_app, name="topic")
 app.add_typer(roteiro_app, name="roteiro")
+app.add_typer(report_app, name="report")
 
 console = Console()
 
@@ -900,6 +909,106 @@ def cmd_roteiro_export(
     console.print(f"  Fontes:   {bundle.sources_index_path}")
     if bundle.exported_snapshots:
         console.print(f"  Snapshots exportados: {len(bundle.exported_snapshots)}")
+
+
+@report_app.command("ingest")
+def cmd_report_ingest(
+    file_path: Annotated[Path, typer.Argument(exists=True, readable=True)],
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Ingere um relatório externo (`relatorio.v1` em JSON/YAML) e atualiza confiança."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        res = ingest_report_file(repo, file_path)
+    except (
+        KeyError,
+        ValueError,
+        ValidationError,
+        TrustTransitionError,
+        ReportAlreadyExistsError,
+    ) as exc:
+        console.print(f"[red]Falha na ingestão do relatório:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    color = "green" if res.promoted else "yellow"
+    console.print(f"[{color}]Relatório {res.report_id} ingerido.[/{color}]")
+    console.print(f"  Hash exato:       {res.hash_matched}")
+    console.print(f"  Confiança promov.: {res.promoted}")
+    console.print(f"  Estado atual:     {res.resulting_trust_state.value}")
+    console.print(f"  Motivo:           {res.reason}")
+
+
+@report_app.command("list")
+def cmd_report_list(
+    roteiro_id: Annotated[str | None, typer.Option("--roteiro-id")] = None,
+    version: Annotated[int | None, typer.Option("--version")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Lista relatórios de execução append-only registrados na base."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    records = list_execution_reports(repo, roteiro_id=roteiro_id, version=version)
+    if not records:
+        console.print("[yellow]Nenhum relatório registrado.[/yellow]")
+        return
+
+    table = Table(title=f"Relatórios de Execução ({len(records)})")
+    table.add_column("Report ID", style="cyan", no_wrap=True)
+    table.add_column("Roteiro", no_wrap=True)
+    table.add_column("Ambiente")
+    table.add_column("Conclusão", style="bold")
+    table.add_column("Hash OK")
+    table.add_column("Promoveu")
+    for r in records:
+        table.add_row(
+            r.report_id,
+            f"{r.roteiro_id} v{r.roteiro_version}",
+            r.environment,
+            r.conclusao.value,
+            "SIM" if r.hash_matched else "NÃO",
+            "SIM" if r.promoted_trust else "NÃO",
+        )
+    console.print(table)
+
+
+@report_app.command("feedback")
+def cmd_report_feedback(
+    roteiro_id: Annotated[str, typer.Argument()],
+    version: Annotated[int | None, typer.Option("--version")] = None,
+    markdown: Annotated[bool, typer.Option("--markdown")] = False,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Consolida desvios, correções em campo e alertas de degradação de um roteiro."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        summary = summarize_roteiro_feedback(repo, roteiro_id, version=version)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if markdown:
+        console.print(render_feedback_markdown(summary))
+        return
+
+    console.print(
+        f"[bold cyan]{summary.roteiro_id}[/bold cyan] v{summary.version} "
+        f"({summary.current_trust_state.value})"
+    )
+    console.print(
+        f"  Relatórios: {summary.total_reports} "
+        f"(hash ok={summary.matched_hash_reports}, divergente={summary.mismatched_hash_reports})"
+    )
+    console.print(
+        f"  Resultados: sucesso={summary.success_count}, "
+        f"com_desvios={summary.success_with_deviations_count}, "
+        f"falha/abortado={summary.failure_or_abort_count}"
+    )
+    if summary.attention_reasons:
+        console.print("  [yellow]Atenção:[/yellow]")
+        for reason in summary.attention_reasons:
+            console.print(f"    - {reason}")
 
 
 if __name__ == "__main__":

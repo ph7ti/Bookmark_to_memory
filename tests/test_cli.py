@@ -22,7 +22,7 @@ def test_cli_init_status_and_classify_url(tmp_path: Path) -> None:
 
     res_status = runner.invoke(app, ["status", "--data-dir", str(data_dir)])
     assert res_status.exit_code == 0
-    assert "schema v1" in res_status.stdout
+    assert "schema v2" in res_status.stdout
 
     res_classify = runner.invoke(
         app, ["classify-url", "http://192.168.0.10:8080/status?utm_source=x"]

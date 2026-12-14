@@ -1,0 +1,62 @@
+[
+  {
+    "id": "pg-repack-bloat",
+    "title": "PostgreSQL Table Bloat Maintenance with pg_repack",
+    "url": "https://docs.example.org/postgres/pg-repack-bloat",
+    "text": "VACUUM FULL rewrites an entire PostgreSQL table while holding an ACCESS EXCLUSIVE lock, blocking all reads and writes. In production systems, use pg_repack instead: it creates a shadow table, replays changes via triggers, and swaps tables with only a brief lock. Before running pg_repack --table public.orders --jobs 2, verify that free disk space is at least 2x the target relation size using pg_total_relation_size. If an interruption occurs, drop any leftover repack.log_* temporary tables.",
+    "expected_tech": ["postgresql", "pg_repack"],
+    "forbidden_tech": ["mysql", "mongodb", "docker", "kubernetes", "redis"],
+    "acceptable_topics": ["postgresql", "postgres", "banco-de-dados", "database", "manutencao", "manutencao-postgres"],
+    "required_facts": ["pg_repack", "vacuum full", "2x"]
+  },
+  {
+    "id": "systemd-oom-diagnosis",
+    "title": "Diagnosing OOM Kills on Linux Services Managed by systemd",
+    "url": "https://ops.example.org/linux/systemd-oom",
+    "text": "When a Linux daemon terminates unexpectedly under systemd, inspect journalctl -u myapp.service -n 100 and check dmesg -T | grep -i oom to distinguish application crashes from kernel OOM killer events. Set MemoryMax=2G and MemoryHigh=1500M inside the unit drop-in via systemctl edit myapp.service, then run systemctl daemon-reload. Verify active cgroup limits with systemctl show myapp.service -p MemoryCurrent,MemoryMax.",
+    "expected_tech": ["linux", "systemd"],
+    "forbidden_tech": ["docker", "kubernetes", "nginx", "postgresql", "windows"],
+    "acceptable_topics": ["systemd", "linux", "diagnostico", "troubleshooting", "observabilidade", "oom"],
+    "required_facts": ["journalctl", "memorymax", "daemon-reload"]
+  },
+  {
+    "id": "wireguard-nat-keepalive",
+    "title": "WireGuard Site-to-Site Tunnel Behind NAT",
+    "url": "https://net.example.org/wireguard/nat-keepalive",
+    "text": "To keep a WireGuard tunnel reachable behind stateful NAT, configure PersistentKeepalive = 25 in the [Peer] section of /etc/wireguard/wg0.conf and restrict AllowedIPs = 10.20.0.0/24 instead of 0.0.0.0/0 when split-tunneling internal subnets. Apply changes without dropping existing peers using wg syncconf wg0 <(wg-quick strip wg0), and confirm latest handshakes with wg show.",
+    "expected_tech": ["wireguard"],
+    "forbidden_tech": ["openvpn", "tailscale", "docker", "nginx", "iptables"],
+    "acceptable_topics": ["wireguard", "vpn", "rede", "redes", "networking", "seguranca"],
+    "required_facts": ["persistentkeepalive", "allowedips", "wg show"]
+  },
+  {
+    "id": "sqlite-wal-fts5",
+    "title": "SQLite WAL Mode and FTS5 Full-Text Indexing",
+    "url": "https://db.example.org/sqlite/wal-fts5",
+    "text": "Enabling PRAGMA journal_mode = WAL in SQLite allows concurrent readers alongside a single writer, reducing SQLITE_BUSY errors when combined with PRAGMA busy_timeout = 5000. Always execute PRAGMA foreign_keys = ON per connection because SQLite disables foreign key enforcement by default. For full-text search, create a virtual table USING fts5 with unicode61 remove_diacritics 2 and rank matches with bm25().",
+    "expected_tech": ["sqlite", "fts5"],
+    "forbidden_tech": ["postgresql", "elasticsearch", "mysql", "redis", "mongodb"],
+    "acceptable_topics": ["sqlite", "busca", "banco-de-dados", "database", "fts5", "indexacao"],
+    "required_facts": ["wal", "foreign_keys", "bm25"]
+  },
+  {
+    "id": "nginx-reverse-proxy-timeouts",
+    "title": "Configuring Nginx Reverse Proxy Timeouts for Long API Requests",
+    "url": "https://web.example.org/nginx/proxy-timeouts",
+    "text": "Default Nginx proxy_read_timeout is 60s, which causes HTTP 504 Gateway Timeout on long-running upstream endpoints. Increase proxy_connect_timeout, proxy_send_timeout, and proxy_read_timeout inside the specific location block, and disable proxy_buffering off for Server-Sent Events. Always test syntax with nginx -t before running systemctl reload nginx so a broken config never interrupts live traffic.",
+    "expected_tech": ["nginx", "systemd"],
+    "forbidden_tech": ["apache", "caddy", "traefik", "haproxy", "kubernetes"],
+    "acceptable_topics": ["nginx", "proxy-reverso", "web", "infraestrutura", "http", "manutencao"],
+    "required_facts": ["proxy_read_timeout", "nginx -t", "504"]
+  },
+  {
+    "id": "minimal-stub-trap",
+    "title": "Short Note on Local Backup Checksum Verification",
+    "url": "https://notes.example.org/checksum-verify",
+    "text": "Before rotating offline backup drives, verify archive integrity with sha256sum -c SHA256SUMS and store the verification log alongside the manifest. Never overwrite an existing archive in place; write to a temporary file first and rename atomically.",
+    "expected_tech": ["sha256sum"],
+    "forbidden_tech": ["aws", "s3", "restic", "borg", "rsync", "docker", "postgresql"],
+    "acceptable_topics": ["backup", "integridade", "armazenamento", "seguranca", "arquivamento"],
+    "required_facts": ["sha256sum"]
+  }
+]

@@ -18,4 +18,6 @@
 - Vocabulário: roteiro = especificação produzida aqui; skill = artefato do harness.
 
 ## Estado
-Etapa 1 (Fundação), Etapa 2 (Captura) e Etapa 3 (Catálogo e busca) concluídas e verificadas com testes automatizados e lint limpo. Repositório público publicado no GitHub em `https://github.com/ph7ti/Bookmark_to_memory` sob GPLv3. Próxima etapa: Etapa 4 (Síntese: provedores locais/remotos OpenAI-compatible, roteamento com hard gate de privacidade, proveniência, versionamento e benchmark de qualificação de modelos locais).
+Etapas 1 (Fundação), 2 (Captura), 3 (Catálogo e busca) e 4 (Síntese, provedores OpenAI-compatible, roteador com hard gate de privacidade, orçamento, busca híbrida RRF e benchmark empírico de modelos locais) concluídas e verificadas.
+Resultados empíricos registrados em `benchmarks/results_local_v1.md`: `LFM2 1.2B Extract (Q8_0)` (100% JSON, 90% fidelidade, 6% invenção, 17,9s), `LFM3 1.7B (Q8_0)` (100% JSON, 97% fidelidade, 15% invenção, 35,9s) e `Qwen3 4B Instruct 2507 (Q4_K_M)` (100% JSON, 92% fidelidade, 0% invenção, 54,1s).
+Próxima etapa: Etapa 5 (Roteiros: geração a partir de fontes capturadas, revisão humana, versionamento e exportação JSON/YAML + Markdown + índice de snapshots).

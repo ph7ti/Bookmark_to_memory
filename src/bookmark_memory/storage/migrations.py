@@ -318,10 +318,31 @@ CREATE TABLE processing_jobs (
 );
 """
 
+MIGRATION_0002_SQL = """
+-- Vetores de embedding para busca híbrida FTS5 + vetorial com RRF (PROJECT.md §22)
+CREATE TABLE extraction_embeddings (
+    extraction_id TEXT NOT NULL REFERENCES extractions(id) ON DELETE CASCADE,
+    bookmark_id TEXT NOT NULL REFERENCES bookmarks(id) ON DELETE CASCADE,
+    embedding_model TEXT NOT NULL,
+    dimensions INTEGER NOT NULL CHECK (dimensions >= 1),
+    vector_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (extraction_id, embedding_model)
+);
+
+CREATE INDEX idx_embeddings_model ON extraction_embeddings(embedding_model);
+CREATE INDEX idx_embeddings_bookmark ON extraction_embeddings(bookmark_id);
+"""
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version=1,
         name="initial_foundation",
         sql=MIGRATION_0001_SQL,
+    ),
+    Migration(
+        version=2,
+        name="hybrid_search_embeddings",
+        sql=MIGRATION_0002_SQL,
     ),
 )

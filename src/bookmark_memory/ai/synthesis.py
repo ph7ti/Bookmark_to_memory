@@ -1,0 +1,273 @@
+"""Síntese versionada com citação por trecho verificável e proveniência (PROJECT.md §8, §9, §13)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from pydantic import BaseModel, Field
+
+from bookmark_memory.ai.router import AIRouter, TaskKind
+from bookmark_memory.catalog.topics import assign_topic, create_or_get_topic, slugify
+from bookmark_memory.domain.contracts import Provenance
+from bookmark_memory.domain.enums import PrivacyClass, SynthesisTargetType
+from bookmark_memory.domain.privacy import PrivacyOverride
+from bookmark_memory.storage.repository import FoundationRepository
+
+SYNTHESIS_PROMPT_VERSION = "synthesis-v1.0"
+
+SYNTHESIS_SYSTEM_PROMPT = """Você é um analista técnico para uma memória operacional pessoal.
+Analise APENAS o texto fornecido da fonte capturada. NUNCA invente comandos, versões,
+tecnologias ou afirmações que não estejam explicitamente presentes no texto.
+
+Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo exatamente esta estrutura:
+{
+  "summary": "Resumo objetivo em português (2 a 4 frases) fiel ao texto.",
+  "key_points": ["Ponto prático 1", "Ponto prático 2"],
+  "topics": ["slug-topico-1", "slug-topico-2"],
+  "detected_tech": ["tecnologia1", "tecnologia2"],
+  "citations": [
+    {
+      "quote": "trecho curto copiado literalmente da fonte (5 a 25 palavras)",
+      "claim": "o que este trecho sustenta"
+    }
+  ],
+  "relations": [
+    {
+      "concept": "conceito ou ferramenta relacionada presente no texto",
+      "relation": "tipo de relação (ex.: substitui, depende_de, diagnostica, configura)"
+    }
+  ]
+}
+
+Regras obrigatórias:
+- Cada `quote` em `citations` deve aparecer literalmente no texto da fonte.
+- Liste em `detected_tech` APENAS tecnologias explicitamente mencionadas no texto.
+- Use de 1 a 4 tópicos curtos em `topics`.
+- Não inclua texto fora do JSON."""
+
+_WS_RE = re.compile(r"\s+")
+
+
+class ExcerptCitation(BaseModel):
+    """Citação verificável vinculada a um trecho literal do snapshot extraído."""
+
+    quote: str = Field(..., min_length=3)
+    claim: str = Field(..., min_length=3)
+
+
+class RelatedConcept(BaseModel):
+    """Relação semântica extraída entre conceitos da fonte."""
+
+    concept: str = Field(..., min_length=1)
+    relation: str = Field(..., min_length=1)
+
+
+class SynthesisOutput(BaseModel):
+    """Contrato estruturado esperado da camada de IA na síntese/catalogação."""
+
+    summary: str = Field(..., min_length=10)
+    key_points: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
+    detected_tech: list[str] = Field(default_factory=list)
+    citations: list[ExcerptCitation] = Field(default_factory=list)
+    relations: list[RelatedConcept] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class SynthesisRunResult:
+    synthesis_id: str
+    version: int
+    bookmark_id: str
+    provenance: Provenance
+    output: SynthesisOutput
+    grounded_citations: int
+    total_citations: int
+    topics_assigned: list[str]
+    latency_ms: float
+    estimated_cost_usd: float
+
+
+def _normalize_for_quote_check(text: str) -> str:
+    return _WS_RE.sub(" ", text.lower()).strip()
+
+
+def verify_citation_grounding(
+    citations: list[ExcerptCitation],
+    source_text: str,
+) -> list[dict[str, object]]:
+    """Verifica quais citações aparecem literalmente no texto extraído do snapshot."""
+    norm_source = _normalize_for_quote_check(source_text)
+    verified: list[dict[str, object]] = []
+    for cit in citations:
+        norm_quote = _normalize_for_quote_check(cit.quote)
+        grounded = bool(norm_quote and len(norm_quote) >= 6 and norm_quote in norm_source)
+        verified.append(
+            {
+                "quote": cit.quote,
+                "claim": cit.claim,
+                "grounded": grounded,
+            }
+        )
+    return verified
+
+
+def build_synthesis_user_prompt(
+    *,
+    title: str,
+    url: str,
+    clean_text: str,
+    max_chars: int = 12000,
+) -> str:
+    excerpt = clean_text[:max_chars]
+    return (
+        f"Título: {title}\n"
+        f"URL: {url}\n\n"
+        f"--- CONTEÚDO EXTRAÍDO DO SNAPSHOT ---\n"
+        f"{excerpt}\n"
+        f"--- FIM DO CONTEÚDO ---"
+    )
+
+
+def render_synthesis_markdown(
+    output: SynthesisOutput,
+    verified_citations: list[dict[str, object]],
+    *,
+    snapshot_sha256: str,
+) -> str:
+    lines: list[str] = [
+        "## Síntese (derivada por IA — não substitui o snapshot)",
+        "",
+        output.summary,
+        "",
+    ]
+    if output.key_points:
+        lines.append("### Pontos-chave")
+        lines.append("")
+        for pt in output.key_points:
+            lines.append(f"- {pt}")
+        lines.append("")
+
+    if verified_citations:
+        lines.append(f"### Citações (snapshot `{snapshot_sha256[:12]}`)")
+        lines.append("")
+        for vc in verified_citations:
+            badge = "verificada" if vc["grounded"] else "não localizada literalmente"
+            lines.append(f'- "{vc["quote"]}" — {vc["claim"]} _({badge})_')
+        lines.append("")
+
+    if output.relations:
+        lines.append("### Relações")
+        lines.append("")
+        for rel in output.relations:
+            lines.append(f"- **{rel.concept}** (`{rel.relation}`)")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def synthesize_bookmark(
+    repo: FoundationRepository,
+    router: AIRouter,
+    bookmark_id: str,
+    *,
+    task: TaskKind = TaskKind.SYNTHESIS,
+    temperature: float = 0.1,
+    apply_topics: bool = True,
+    privacy_override: PrivacyOverride | None = None,
+) -> SynthesisRunResult:
+    """Produz nova versão imutável de síntese para um favorito a partir da extração do snapshot."""
+    with repo.db.transaction() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                b.id AS bookmark_id,
+                b.normalized_url,
+                b.privacy_class,
+                s.content_sha256,
+                e.title,
+                e.clean_text
+            FROM bookmarks b
+            JOIN snapshots s ON s.bookmark_id = b.id
+            JOIN extractions e ON e.snapshot_id = s.id
+            WHERE b.id = ?
+            ORDER BY s.captured_at DESC, e.created_at DESC
+            LIMIT 1
+            """,
+            (bookmark_id,),
+        ).fetchone()
+
+    if row is None:
+        raise KeyError(f"Favorito {bookmark_id!r} não encontrado ou ainda sem snapshot/extração.")
+
+    privacy_class = PrivacyClass(row["privacy_class"])
+    snapshot_sha = str(row["content_sha256"])
+    clean_text = str(row["clean_text"])
+    title = str(row["title"] or row["normalized_url"])
+    url = str(row["normalized_url"])
+
+    user_prompt = build_synthesis_user_prompt(title=title, url=url, clean_text=clean_text)
+    llm_resp, provenance = router.invoke_json(
+        task=task,
+        privacy_classes=[privacy_class],
+        system_prompt=SYNTHESIS_SYSTEM_PROMPT,
+        user_prompt=user_prompt,
+        source_hashes=[snapshot_sha],
+        prompt_version=SYNTHESIS_PROMPT_VERSION,
+        temperature=temperature,
+        privacy_override=privacy_override,
+    )
+
+    if llm_resp.parsed_json is None:
+        raise ValueError(
+            f"Modelo {provenance.model!r} não retornou JSON válido: {llm_resp.cleaned_text[:200]!r}"
+        )
+
+    output = SynthesisOutput.model_validate(llm_resp.parsed_json)
+    verified_citations = verify_citation_grounding(output.citations, clean_text)
+    grounded_count = sum(1 for c in verified_citations if c["grounded"])
+    summary_md = render_synthesis_markdown(
+        output,
+        verified_citations,
+        snapshot_sha256=snapshot_sha,
+    )
+
+    synth_id, version = repo.record_synthesis_version(
+        target_type=SynthesisTargetType.BOOKMARK,
+        target_id=bookmark_id,
+        summary_md=summary_md,
+        provenance=provenance,
+        relations=[r.model_dump() for r in output.relations],
+        citations=verified_citations,
+    )
+
+    assigned: list[str] = []
+    if apply_topics:
+        for raw_topic in output.topics[:4]:
+            try:
+                t_slug = slugify(raw_topic)
+            except ValueError:
+                continue
+            create_or_get_topic(repo, name=raw_topic, curated_by_human=False, slug=t_slug)
+            if assign_topic(
+                repo,
+                bookmark_id=bookmark_id,
+                topic_slug=t_slug,
+                assigned_by="ai",
+                confidence=0.75,
+                provenance=provenance,
+            ):
+                assigned.append(t_slug)
+
+    return SynthesisRunResult(
+        synthesis_id=synth_id,
+        version=version,
+        bookmark_id=bookmark_id,
+        provenance=provenance,
+        output=output,
+        grounded_citations=grounded_count,
+        total_citations=len(verified_citations),
+        topics_assigned=assigned,
+        latency_ms=llm_resp.latency_ms,
+        estimated_cost_usd=llm_resp.estimated_cost_usd,
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -10,6 +11,15 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from bookmark_memory.ai.benchmark import (
+    evaluate_model_on_dataset,
+    load_golden_dataset,
+    render_benchmark_markdown,
+)
+from bookmark_memory.ai.embeddings import hybrid_search_bookmarks, index_embeddings
+from bookmark_memory.ai.providers import OpenAICompatibleProvider, ProviderConfig
+from bookmark_memory.ai.router import AIRouter, BudgetGuard, TaskKind, simulate_batch_cost
+from bookmark_memory.ai.synthesis import synthesize_bookmark
 from bookmark_memory.capture.dedup import run_deduplication
 from bookmark_memory.capture.html_import import import_bookmarks_html_file
 from bookmark_memory.capture.pipeline import CapturePipeline
@@ -31,8 +41,8 @@ from bookmark_memory.domain.contracts import (
     export_json_schemas,
     load_structured_file,
 )
-from bookmark_memory.domain.enums import CaptureStatus, PrivacyClass
-from bookmark_memory.domain.privacy import classify_url_privacy
+from bookmark_memory.domain.enums import CaptureStatus, PrivacyClass, ProviderTier
+from bookmark_memory.domain.privacy import PrivacyPolicyViolation, classify_url_privacy
 from bookmark_memory.domain.url_norm import normalize_url
 from bookmark_memory.storage.cas import ContentAddressedStore
 from bookmark_memory.storage.database import Database
@@ -490,6 +500,181 @@ def cmd_reindex_fts(
     db.migrate()
     count = reindex_fts(repo)
     console.print(f"[green]Índice FTS5 reconstruído com {count} extrações.[/green]")
+
+
+@app.command("index-embeddings")
+def cmd_index_embeddings(
+    base_url: Annotated[str | None, typer.Option("--base-url")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    api_key_env: Annotated[str, typer.Option("--api-key-env")] = "B2M_AI_API_KEY",
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Indexa vetores de embedding (local offline por padrão ou endpoint OpenAI)."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    provider: OpenAICompatibleProvider | None = None
+    if base_url and model:
+        provider = OpenAICompatibleProvider(
+            ProviderConfig(
+                name="openai-compatible",
+                tier=ProviderTier.LOCAL,
+                base_url=base_url,
+                model=model,
+                api_key=os.environ.get(api_key_env, ""),
+            )
+        )
+    try:
+        count = index_embeddings(repo, provider=provider)
+    finally:
+        if provider is not None:
+            provider.close()
+    console.print(f"[green]Embeddings indexados:[/green] {count}")
+
+
+@app.command("hybrid-search")
+def cmd_hybrid_search(
+    query: Annotated[str, typer.Argument()],
+    topic: Annotated[str | None, typer.Option("--topic")] = None,
+    tech: Annotated[str | None, typer.Option("--tech")] = None,
+    privacy: Annotated[PrivacyClass | None, typer.Option("--privacy")] = None,
+    limit: Annotated[int, typer.Option("--limit")] = 20,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Executa busca híbrida (FTS5 BM25 + similaridade vetorial via RRF)."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    hits = hybrid_search_bookmarks(
+        repo,
+        SearchFilters(
+            query=query,
+            topic=topic,
+            tech=tech,
+            privacy_class=privacy,
+            limit=limit,
+        ),
+    )
+    if not hits:
+        console.print("[yellow]Nenhum resultado encontrado.[/yellow]")
+        return
+
+    table = Table(title=f"Busca Híbrida RRF ({len(hits)})")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Título / URL")
+    table.add_column("Priv.", style="magenta")
+    table.add_column("Tópicos")
+    for hit in hits:
+        table.add_row(
+            hit.bookmark_id,
+            f"{hit.title}\n[dim]{hit.normalized_url}[/dim]",
+            hit.privacy_class.value,
+            ", ".join(hit.topics) or "-",
+        )
+    console.print(table)
+
+
+@app.command("synthesize")
+def cmd_synthesize(
+    bookmark_id: Annotated[str, typer.Argument()],
+    base_url: Annotated[str, typer.Option("--base-url")],
+    model: Annotated[str, typer.Option("--model")],
+    provider_name: Annotated[str, typer.Option("--provider")] = "llama.cpp",
+    tier: Annotated[ProviderTier, typer.Option("--tier")] = ProviderTier.LOCAL,
+    quantization: Annotated[str | None, typer.Option("--quantization")] = None,
+    api_key_env: Annotated[str, typer.Option("--api-key-env")] = "B2M_AI_API_KEY",
+    budget_limit: Annotated[float | None, typer.Option("--budget-usd")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Gera uma nova versão imutável de síntese com citações verificadas e proveniência."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    cfg = ProviderConfig(
+        name=provider_name,
+        tier=tier,
+        base_url=base_url,
+        model=model,
+        api_key=os.environ.get(api_key_env, ""),
+        quantization=quantization,
+    )
+    with OpenAICompatibleProvider(cfg) as provider:
+        router = AIRouter(
+            {TaskKind.SYNTHESIS: provider},
+            budget_guard=BudgetGuard(limit_usd=budget_limit),
+        )
+        try:
+            res = synthesize_bookmark(repo, router, bookmark_id)
+        except (KeyError, ValueError, PrivacyPolicyViolation) as exc:
+            console.print(f"[red]Falha na síntese:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[green]Síntese v{res.version} gravada[/green] ({res.synthesis_id}) "
+        f"em {res.latency_ms:.0f} ms"
+    )
+    console.print(
+        f"  Citações verificadas: {res.grounded_citations}/{res.total_citations} | "
+        f"Tópicos atribuídos: {', '.join(res.topics_assigned) or '-'}"
+    )
+
+
+@app.command("simulate-cost")
+def cmd_simulate_cost(
+    cost_in: Annotated[float, typer.Option("--cost-in", help="USD por 1M tokens de entrada.")],
+    cost_out: Annotated[float, typer.Option("--cost-out", help="USD por 1M tokens de saída.")],
+    budget_usd: Annotated[float | None, typer.Option("--budget-usd")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Simula o custo de sintetizar todas as extrações atuais antes de rodar um lote."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    with repo.db.transaction() as conn:
+        rows = conn.execute("SELECT LENGTH(clean_text) AS n FROM extractions").fetchall()
+    lengths = [int(r["n"] or 0) for r in rows]
+    cfg = ProviderConfig(
+        name="simulation",
+        tier=ProviderTier.REMOTO_PUBLICO,
+        base_url="http://localhost",
+        model="simulation",
+        cost_per_1m_input_usd=cost_in,
+        cost_per_1m_output_usd=cost_out,
+    )
+    sim = simulate_batch_cost(lengths, cfg, budget_limit_usd=budget_usd)
+    console.print(f"Itens simulados:   {sim.item_count}")
+    console.print(f"Tokens entrada:    ~{sim.estimated_input_tokens}")
+    console.print(f"Tokens saída:      ~{sim.estimated_output_tokens}")
+    console.print(f"Custo estimado:    ${sim.estimated_total_usd:.4f}")
+    if sim.budget_limit_usd is not None:
+        status_txt = "[green]DENTRO[/green]" if sim.within_budget else "[red]EXCEDE[/red]"
+        console.print(f"Teto (${sim.budget_limit_usd:.4f}): {status_txt}")
+
+
+@app.command("benchmark-models")
+def cmd_benchmark_models(
+    base_url: Annotated[str, typer.Option("--base-url")],
+    models: Annotated[list[str], typer.Option("--model", help="ID(s) do modelo no servidor.")],
+    dataset: Annotated[Path, typer.Option("--dataset")] = Path("benchmarks/golden_catalog_v1.json"),
+    api_key_env: Annotated[str, typer.Option("--api-key-env")] = "B2M_AI_API_KEY",
+    out_md: Annotated[Path | None, typer.Option("--out-md")] = None,
+) -> None:
+    """Avalia modelos locais no conjunto de referência com gabarito (PROJECT.md §12)."""
+    cases = load_golden_dataset(dataset)
+    api_key = os.environ.get(api_key_env, "")
+    summaries = []
+    for model_id in models:
+        cfg = ProviderConfig(
+            name="local-benchmark",
+            tier=ProviderTier.LOCAL,
+            base_url=base_url,
+            api_key=api_key,
+            model=model_id,
+        )
+        summaries.append(evaluate_model_on_dataset(cfg, cases))
+
+    md = render_benchmark_markdown(summaries, dataset_name=dataset.stem)
+    if out_md is not None:
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(md, encoding="utf-8")
+        console.print(f"[green]Relatório gravado em {out_md}[/green]")
+    console.print(md)
 
 
 if __name__ == "__main__":

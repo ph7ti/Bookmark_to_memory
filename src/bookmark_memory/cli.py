@@ -41,9 +41,24 @@ from bookmark_memory.domain.contracts import (
     export_json_schemas,
     load_structured_file,
 )
-from bookmark_memory.domain.enums import CaptureStatus, PrivacyClass, ProviderTier
+from bookmark_memory.domain.enums import (
+    CaptureStatus,
+    PrivacyClass,
+    ProviderTier,
+    RoteiroUseCase,
+)
 from bookmark_memory.domain.privacy import PrivacyPolicyViolation, classify_url_privacy
+from bookmark_memory.domain.trust import TrustTransitionError
 from bookmark_memory.domain.url_norm import normalize_url
+from bookmark_memory.roteiros.exporter import export_roteiro_bundle
+from bookmark_memory.roteiros.generator import generate_roteiro_from_bookmarks
+from bookmark_memory.roteiros.review import (
+    get_roteiro_spec,
+    list_roteiros,
+    mark_roteiro_obsolete,
+    mark_roteiro_reviewed,
+    publish_human_revision,
+)
 from bookmark_memory.storage.cas import ContentAddressedStore
 from bookmark_memory.storage.database import Database
 from bookmark_memory.storage.repository import FoundationRepository
@@ -57,8 +72,10 @@ app = typer.Typer(
 )
 schemas_app = typer.Typer(help="Exportação e inspeção dos JSON Schemas versionados.")
 topic_app = typer.Typer(help="Gestão de tópicos curados e atribuições a favoritos.")
+roteiro_app = typer.Typer(help="Geração, revisão humana e exportação de roteiros (`roteiro.v1`).")
 app.add_typer(schemas_app, name="schemas")
 app.add_typer(topic_app, name="topic")
+app.add_typer(roteiro_app, name="roteiro")
 
 console = Console()
 
@@ -675,6 +692,214 @@ def cmd_benchmark_models(
         out_md.write_text(md, encoding="utf-8")
         console.print(f"[green]Relatório gravado em {out_md}[/green]")
     console.print(md)
+
+
+@roteiro_app.command("generate")
+def cmd_roteiro_generate(
+    roteiro_id: Annotated[str, typer.Option("--id", help="Slug único do roteiro.")],
+    title: Annotated[str, typer.Option("--title")],
+    use_case: Annotated[RoteiroUseCase, typer.Option("--use-case")],
+    objective: Annotated[str, typer.Option("--objective")],
+    bookmarks: Annotated[
+        list[str],
+        typer.Option("--bookmark", help="ID(s) de favorito com snapshot capturado."),
+    ],
+    base_url: Annotated[str, typer.Option("--base-url")],
+    model: Annotated[str, typer.Option("--model")],
+    provider_name: Annotated[str, typer.Option("--provider")] = "llama.cpp",
+    tier: Annotated[ProviderTier, typer.Option("--tier")] = ProviderTier.LOCAL,
+    quantization: Annotated[str | None, typer.Option("--quantization")] = None,
+    api_key_env: Annotated[str, typer.Option("--api-key-env")] = "B2M_AI_API_KEY",
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Gera uma nova versão de roteiro (`sintetizado`) ancorada nos snapshots informados."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    cfg = ProviderConfig(
+        name=provider_name,
+        tier=tier,
+        base_url=base_url,
+        model=model,
+        api_key=os.environ.get(api_key_env, ""),
+        quantization=quantization,
+    )
+    with OpenAICompatibleProvider(cfg) as provider:
+        router = AIRouter({TaskKind.ROTEIRO: provider})
+        try:
+            res = generate_roteiro_from_bookmarks(
+                repo,
+                router,
+                roteiro_id=roteiro_id,
+                title=title,
+                use_case=use_case,
+                objective=objective,
+                bookmark_ids=bookmarks,
+            )
+        except (KeyError, ValueError, ValidationError, PrivacyPolicyViolation) as exc:
+            console.print(f"[red]Falha ao gerar roteiro:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[green]Roteiro {res.roteiro_id} v{res.version} gerado[/green] "
+        f"({res.trust_state.value}) em {res.latency_ms:.0f} ms"
+    )
+    console.print(f"  Content Hash: {res.content_hash}")
+
+
+@roteiro_app.command("list")
+def cmd_roteiro_list(
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Lista todos os roteiros com versão vigente, estado de confiança e relatórios."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    items = list_roteiros(repo)
+    if not items:
+        console.print("[yellow]Nenhum roteiro cadastrado.[/yellow]")
+        return
+
+    table = Table(title=f"Roteiros ({len(items)})")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Versão", justify="right")
+    table.add_column("Caso de uso")
+    table.add_column("Confiança", style="bold")
+    table.add_column("Priv.")
+    table.add_column("Hash")
+    table.add_column("Relatórios", justify="right")
+    for item in items:
+        table.add_row(
+            item.roteiro_id,
+            f"v{item.current_version}",
+            item.use_case.value,
+            item.trust_state.value,
+            item.privacy_class.value,
+            item.content_hash[:12],
+            str(item.report_count),
+        )
+    console.print(table)
+
+
+@roteiro_app.command("show")
+def cmd_roteiro_show(
+    roteiro_id: Annotated[str, typer.Argument()],
+    version: Annotated[int | None, typer.Option("--version")] = None,
+    markdown: Annotated[bool, typer.Option("--markdown")] = False,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Exibe detalhes ou espelho Markdown de um roteiro."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        spec, content_hash = get_roteiro_spec(repo, roteiro_id, version=version)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if markdown:
+        console.print(spec.to_markdown())
+        return
+
+    console.print(f"[bold cyan]{spec.roteiro_id}[/bold cyan] v{spec.version} — {spec.title}")
+    console.print(
+        f"  Caso de uso: {spec.use_case.value} | Confiança: {spec.trust_state.value} | "
+        f"Privacidade: {spec.privacy_class.value}"
+    )
+    console.print(f"  Hash:        {content_hash}")
+    console.print(f"  Fontes:      {len(spec.sources)} | Passos: {len(spec.steps)}")
+
+
+@roteiro_app.command("review")
+def cmd_roteiro_review(
+    roteiro_id: Annotated[str, typer.Argument()],
+    version: Annotated[int | None, typer.Option("--version")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Marca um roteiro como `revisado` após revisão humana."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        ver, state = mark_roteiro_reviewed(repo, roteiro_id, version=version)
+    except (KeyError, TrustTransitionError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]{roteiro_id} v{ver} atualizado para {state.value}.[/green]")
+
+
+@roteiro_app.command("obsolete")
+def cmd_roteiro_obsolete(
+    roteiro_id: Annotated[str, typer.Argument()],
+    version: Annotated[int | None, typer.Option("--version")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Marca um roteiro como `obsoleto`."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        ver, state = mark_roteiro_obsolete(repo, roteiro_id, version=version)
+    except (KeyError, TrustTransitionError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[yellow]{roteiro_id} v{ver} marcado como {state.value}.[/yellow]")
+
+
+@roteiro_app.command("revise")
+def cmd_roteiro_revise(
+    file_path: Annotated[Path, typer.Argument(exists=True, readable=True)],
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Publica uma nova versão revisada por humano a partir de arquivo JSON/YAML."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        r_id, ver, content_hash = publish_human_revision(repo, file_path)
+    except (ValueError, ValidationError, TrustTransitionError) as exc:
+        console.print(f"[red]Falha ao publicar revisão:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"[green]Nova versão publicada:[/green] {r_id} v{ver} (revisado, hash={content_hash[:12]})"
+    )
+
+
+@roteiro_app.command("export")
+def cmd_roteiro_export(
+    roteiro_id: Annotated[str, typer.Argument()],
+    version: Annotated[int | None, typer.Option("--version")] = None,
+    out_dir: Annotated[Path, typer.Option("--out-dir")] = Path("exports/roteiros"),
+    fmt: Annotated[str, typer.Option("--format", help="json ou yaml")] = "json",
+    include_snapshots: Annotated[
+        bool,
+        typer.Option(
+            "--include-snapshots",
+            help="Exporta também o HTML bruto dos snapshots associados (desligado por padrão).",
+        ),
+    ] = False,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Exporta pacote completo para o harness externo (spec + Markdown + índice de fontes)."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    try:
+        bundle = export_roteiro_bundle(
+            repo,
+            roteiro_id,
+            out_dir,
+            version=version,
+            fmt=fmt,
+            include_snapshots=include_snapshots,
+        )
+    except (KeyError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[green]Pacote exportado:[/green] {bundle.roteiro_id} v{bundle.version} "
+        f"(hash={bundle.content_hash[:12]})"
+    )
+    console.print(f"  Spec:     {bundle.spec_path}")
+    console.print(f"  Markdown: {bundle.markdown_path}")
+    console.print(f"  Fontes:   {bundle.sources_index_path}")
+    if bundle.exported_snapshots:
+        console.print(f"  Snapshots exportados: {len(bundle.exported_snapshots)}")
 
 
 if __name__ == "__main__":

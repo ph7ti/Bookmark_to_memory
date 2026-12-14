@@ -1,0 +1,420 @@
+{
+  "$defs": {
+    "PrivacyClass": {
+      "description": "Classes de privacidade por item (PROJECT.md §15).",
+      "enum": [
+        "publico",
+        "autenticado",
+        "interno",
+        "pessoal"
+      ],
+      "title": "PrivacyClass",
+      "type": "string"
+    },
+    "PrivacyOverride": {
+      "description": "Consentimento explícito do usuário para envio excepcional a provedor remoto público.",
+      "properties": {
+        "approved_by_user": {
+          "description": "Deve ser True para autorizar envio excepcional nesta operação.",
+          "title": "Approved By User",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Justificativa explícita registrada na proveniência.",
+          "minLength": 5,
+          "title": "Reason",
+          "type": "string"
+        },
+        "operation_id": {
+          "description": "Identificador único da operação autorizada (não vale globalmente).",
+          "minLength": 3,
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "approved_at": {
+          "format": "date-time",
+          "title": "Approved At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approved_by_user",
+        "reason",
+        "operation_id"
+      ],
+      "title": "PrivacyOverride",
+      "type": "object"
+    },
+    "Provenance": {
+      "description": "Proveniência obrigatória para qualquer saída derivada por IA (PROJECT.md §13).",
+      "properties": {
+        "provider": {
+          "description": "Nome do provedor (ex.: ollama, openai).",
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "provider_tier": {
+          "$ref": "#/$defs/ProviderTier"
+        },
+        "model": {
+          "description": "Identificador do modelo utilizado.",
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Quantização quando aplicável a modelo local (ex.: Q4_K_M, fp16).",
+          "title": "Quantization"
+        },
+        "prompt_version": {
+          "description": "Versão semântica ou hash do prompt.",
+          "minLength": 1,
+          "title": "Prompt Version",
+          "type": "string"
+        },
+        "temperature": {
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "source_hashes": {
+          "description": "Hashes SHA-256 dos snapshots/extrações usados como fonte.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Hashes",
+          "type": "array"
+        },
+        "privacy_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrivacyOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Registro obrigatório caso tenha havido exceção explícita de privacidade."
+        }
+      },
+      "required": [
+        "provider",
+        "provider_tier",
+        "model",
+        "prompt_version",
+        "temperature",
+        "source_hashes"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "ProviderTier": {
+      "description": "Camadas de provedores de IA (PROJECT.md §12, §15).",
+      "enum": [
+        "local",
+        "remoto_privado",
+        "remoto_publico"
+      ],
+      "title": "ProviderTier",
+      "type": "string"
+    },
+    "RoteiroStep": {
+      "description": "Um passo estruturado de um roteiro operacional.",
+      "properties": {
+        "order": {
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 3,
+          "title": "Title",
+          "type": "string"
+        },
+        "action": {
+          "description": "Descrição objetiva da ação para o harness.",
+          "minLength": 5,
+          "title": "Action",
+          "type": "string"
+        },
+        "expected_result": {
+          "minLength": 3,
+          "title": "Expected Result",
+          "type": "string"
+        },
+        "verification": {
+          "description": "Como verificar se este passo atingiu o resultado esperado.",
+          "minLength": 3,
+          "title": "Verification",
+          "type": "string"
+        },
+        "is_destructive": {
+          "default": false,
+          "description": "Marca ações com risco de alteração irreversível, parada ou perda de dados.",
+          "title": "Is Destructive",
+          "type": "boolean"
+        },
+        "rollback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Procedimento de reversão (obrigatório quando is_destructive=True).",
+          "title": "Rollback"
+        },
+        "source_refs": {
+          "description": "Lista opcional de snapshot_sha256 específicos que embasam este passo.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "order",
+        "id",
+        "title",
+        "action",
+        "expected_result",
+        "verification"
+      ],
+      "title": "RoteiroStep",
+      "type": "object"
+    },
+    "RoteiroUseCase": {
+      "description": "Casos de uso que geram roteiros executáveis por harness externo.",
+      "enum": [
+        "diagnostico",
+        "manutencao",
+        "implementacao"
+      ],
+      "title": "RoteiroUseCase",
+      "type": "string"
+    },
+    "SourceReference": {
+      "description": "Referência rastreável a um favorito e seu snapshot imutável.",
+      "properties": {
+        "bookmark_id": {
+          "minLength": 1,
+          "title": "Bookmark Id",
+          "type": "string"
+        },
+        "snapshot_sha256": {
+          "description": "SHA-256 do snapshot imutável que sustenta este ponto.",
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Snapshot Sha256",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "excerpt_quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Trecho citado do snapshot que embasa o procedimento.",
+          "title": "Excerpt Quote"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "bookmark_id",
+        "snapshot_sha256",
+        "url",
+        "captured_at"
+      ],
+      "title": "SourceReference",
+      "type": "object"
+    },
+    "TrustState": {
+      "description": "Estados de confiança de sínteses e roteiros (PROJECT.md §14).",
+      "enum": [
+        "bruto",
+        "sintetizado",
+        "revisado",
+        "validado_em_execucao",
+        "obsoleto"
+      ],
+      "title": "TrustState",
+      "type": "string"
+    }
+  },
+  "description": "Especificação canônica de roteiro executável por harness externo (`roteiro.v1`).\n\nObs. de vocabulário (PROJECT.md §5, §23): este projeto produz a especificação do\n**roteiro**; a **skill** é o artefato consumido/derivado pelo harness externo.",
+  "properties": {
+    "schema_version": {
+      "const": "roteiro.v1",
+      "default": "roteiro.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "roteiro_id": {
+      "minLength": 3,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "title": "Roteiro Id",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "title": {
+      "minLength": 3,
+      "title": "Title",
+      "type": "string"
+    },
+    "use_case": {
+      "$ref": "#/$defs/RoteiroUseCase"
+    },
+    "objective": {
+      "minLength": 10,
+      "title": "Objective",
+      "type": "string"
+    },
+    "trust_state": {
+      "$ref": "#/$defs/TrustState",
+      "default": "sintetizado"
+    },
+    "privacy_class": {
+      "$ref": "#/$defs/PrivacyClass",
+      "default": "publico"
+    },
+    "sources": {
+      "description": "Ao menos uma fonte capturada é obrigatória (anti-objetivo PROJECT.md §21).",
+      "items": {
+        "$ref": "#/$defs/SourceReference"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "preconditions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Preconditions",
+      "type": "array"
+    },
+    "risks": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Risks",
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/RoteiroStep"
+      },
+      "minItems": 1,
+      "title": "Steps",
+      "type": "array"
+    },
+    "global_verification": {
+      "minLength": 5,
+      "title": "Global Verification",
+      "type": "string"
+    },
+    "global_rollback": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Rollback global; obrigatório se qualquer passo for destrutivo.",
+      "title": "Global Rollback"
+    },
+    "provenance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Provenance"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Obrigatória quando o roteiro é gerado por IA (estado 'sintetizado')."
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "roteiro_id",
+    "version",
+    "title",
+    "use_case",
+    "objective",
+    "sources",
+    "steps",
+    "global_verification"
+  ],
+  "title": "RoteiroSpec",
+  "type": "object"
+}

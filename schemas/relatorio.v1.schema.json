@@ -1,0 +1,209 @@
+{
+  "$defs": {
+    "ExecutionOutcome": {
+      "description": "Conclusão de um relatório de execução devolvido pelo harness (PROJECT.md §17).",
+      "enum": [
+        "sucesso",
+        "sucesso_com_desvios",
+        "falha",
+        "abortado"
+      ],
+      "title": "ExecutionOutcome",
+      "type": "string"
+    },
+    "StepExecutionResult": {
+      "description": "Resultado de um passo reportado pelo harness externo.",
+      "properties": {
+        "step_id": {
+          "minLength": 1,
+          "title": "Step Id",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/StepOutcome"
+        },
+        "observed_output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Output"
+        },
+        "deviation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deviation"
+        },
+        "correction_applied": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Correction Applied"
+        },
+        "duration_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Seconds"
+        }
+      },
+      "required": [
+        "step_id",
+        "outcome"
+      ],
+      "title": "StepExecutionResult",
+      "type": "object"
+    },
+    "StepOutcome": {
+      "description": "Resultado individual de cada passo no relatório do harness.",
+      "enum": [
+        "executado_ok",
+        "executado_com_desvio",
+        "falhou",
+        "pulado",
+        "revertido"
+      ],
+      "title": "StepOutcome",
+      "type": "string"
+    }
+  },
+  "description": "Relatório append-only devolvido pelo harness externo (`relatorio.v1`).",
+  "properties": {
+    "schema_version": {
+      "const": "relatorio.v1",
+      "default": "relatorio.v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "report_id": {
+      "minLength": 3,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$",
+      "title": "Report Id",
+      "type": "string"
+    },
+    "roteiro_id": {
+      "minLength": 3,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "title": "Roteiro Id",
+      "type": "string"
+    },
+    "roteiro_version": {
+      "minimum": 1,
+      "title": "Roteiro Version",
+      "type": "integer"
+    },
+    "roteiro_hash": {
+      "description": "SHA-256 exato do roteiro executado pelo harness.",
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Roteiro Hash",
+      "type": "string"
+    },
+    "harness_name": {
+      "minLength": 1,
+      "title": "Harness Name",
+      "type": "string"
+    },
+    "harness_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Harness Version"
+    },
+    "environment": {
+      "description": "Identificação do ambiente de execução (ex.: homelab-debian12, staging).",
+      "minLength": 2,
+      "title": "Environment",
+      "type": "string"
+    },
+    "executed_at": {
+      "format": "date-time",
+      "title": "Executed At",
+      "type": "string"
+    },
+    "executed_by": {
+      "default": "harness",
+      "title": "Executed By",
+      "type": "string"
+    },
+    "steps_executed": {
+      "items": {
+        "$ref": "#/$defs/StepExecutionResult"
+      },
+      "minItems": 1,
+      "title": "Steps Executed",
+      "type": "array"
+    },
+    "deviations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Deviations",
+      "type": "array"
+    },
+    "corrections_applied": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Corrections Applied",
+      "type": "array"
+    },
+    "conclusao": {
+      "$ref": "#/$defs/ExecutionOutcome"
+    },
+    "notes": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notes"
+    }
+  },
+  "required": [
+    "report_id",
+    "roteiro_id",
+    "roteiro_version",
+    "roteiro_hash",
+    "harness_name",
+    "environment",
+    "steps_executed",
+    "conclusao"
+  ],
+  "title": "RelatorioExecucao",
+  "type": "object"
+}

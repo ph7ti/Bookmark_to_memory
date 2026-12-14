@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime data (never commit personal bookmarks, snapshots, or DB)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# Node / Extension (future Stage 7)
+node_modules/
+extension/dist/
+
+# OS / Editors
+.DS_Store
+.vscode/
+.idea/

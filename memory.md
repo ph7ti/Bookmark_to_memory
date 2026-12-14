@@ -1,0 +1,21 @@
+# Bookmark_to_memory
+
+## Fonte de verdade
+`PROJECT.md` na raiz é a diretriz do projeto (v1.1, 2026-12-14). Toda decisão nova é comparada com ele; divergência exige atualizar o documento explicitamente.
+
+## Decisões fixadas
+- Extensão + serviço local. A extensão é cliente: não armazena a base, não guarda chaves de API.
+- Stack do serviço local: Python 3.12 (SQLite/FTS5, Pydantic, FastAPI, Typer, HTTPX, Trafilatura).
+- Comunicação extensão ↔ serviço local: HTTP em `127.0.0.1` com token secreto local + validação estrita de `Host`/`Origin`. Alvo v1: Chromium MV3 (WebExtension portável para Firefox).
+- A extensão só orienta e produz roteiros. Execução fica em harness externo.
+- Backup confiável = snapshot "as is" da página, imutável, endereçado por SHA-256 em CAS comprimido em disco e indexado no SQLite. Síntese é derivado versionado, nunca substituto da fonte.
+- Separação entre `bookmark` (entidade canônica por URL normalizada) e `bookmark_source_ref` (referência por navegador/perfil/importação HTML).
+- SQLite dono; Markdown é espelho de uma via; Obsidian é destino opcional.
+- Privacidade é por classe (`publico`, `autenticado`, `interno`, `pessoal`), com classificação determinística pré-captura e hard gate no roteador de IA.
+- Contratos versionados por JSON Schema (`roteiro.v1`, `relatorio.v1`) em JSON/YAML + espelho Markdown gerado.
+- "Validado" só existe com relatório de execução externo cujo `(roteiro_id, roteiro_version, roteiro_hash)` case com a versão vigente.
+- Busca híbrida em fases: FTS5 (Etapa 3) + vetorial/RRF (Etapa 4). Runtime local compatível com API OpenAI.
+- Vocabulário: roteiro = especificação produzida aqui; skill = artefato do harness.
+
+## Estado
+Etapa 1 (Fundação) e Etapa 2 (Captura) concluídas e verificadas com testes automatizados e lint limpo. Licença GNU GPLv3 (`LICENSE`) e `README.md` adicionados. Push para o GitHub pendente de autenticação/identidade git do usuário. Próxima etapa: Etapa 3 (Catálogo e busca: FTS5 BM25 + filtros estruturados, tópicos e avaliação do usuário).

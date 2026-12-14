@@ -1,0 +1,78 @@
+"""Camada de domínio: enums, normalização, privacidade, confiança e contratos."""
+
+from bookmark_memory.domain.contracts import (
+    RELATORIO_SCHEMA_VERSION,
+    ROTEIRO_SCHEMA_VERSION,
+    Provenance,
+    RelatorioExecucao,
+    RoteiroSpec,
+    RoteiroStep,
+    SourceReference,
+    StepExecutionResult,
+    export_json_schemas,
+    load_structured_file,
+)
+from bookmark_memory.domain.enums import (
+    CaptureMethod,
+    CaptureStatus,
+    ExecutionOutcome,
+    JobStatus,
+    PrivacyClass,
+    ProviderTier,
+    RoteiroUseCase,
+    StepOutcome,
+    SynthesisTargetType,
+    TrustState,
+    UseCaseKind,
+)
+from bookmark_memory.domain.privacy import (
+    PrivacyDecision,
+    PrivacyOverride,
+    PrivacyPolicyViolation,
+    can_auto_capture,
+    classify_url_privacy,
+    enforce_privacy_policy,
+)
+from bookmark_memory.domain.trust import (
+    TrustTransitionError,
+    evaluate_execution_promotion,
+    initial_state_for_new_roteiro_version,
+    validate_manual_trust_transition,
+)
+from bookmark_memory.domain.url_norm import NormalizedURL, normalize_url
+
+__all__ = [
+    "CaptureMethod",
+    "CaptureStatus",
+    "ExecutionOutcome",
+    "JobStatus",
+    "NormalizedURL",
+    "PrivacyClass",
+    "PrivacyDecision",
+    "PrivacyOverride",
+    "PrivacyPolicyViolation",
+    "Provenance",
+    "ProviderTier",
+    "RELATORIO_SCHEMA_VERSION",
+    "ROTEIRO_SCHEMA_VERSION",
+    "RelatorioExecucao",
+    "RoteiroSpec",
+    "RoteiroStep",
+    "RoteiroUseCase",
+    "SourceReference",
+    "StepExecutionResult",
+    "StepOutcome",
+    "SynthesisTargetType",
+    "TrustState",
+    "TrustTransitionError",
+    "UseCaseKind",
+    "can_auto_capture",
+    "classify_url_privacy",
+    "enforce_privacy_policy",
+    "evaluate_execution_promotion",
+    "export_json_schemas",
+    "initial_state_for_new_roteiro_version",
+    "load_structured_file",
+    "normalize_url",
+    "validate_manual_trust_transition",
+]

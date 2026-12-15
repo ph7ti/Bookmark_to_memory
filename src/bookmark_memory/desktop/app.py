@@ -1,0 +1,638 @@
+"""Aplicativo desktop Bookmark-to-Memory: tray icon, GUI de configuração e extensão embutida."""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from bookmark_memory.ai.config import (
+    AIProfileConfig,
+    load_routing_store,
+    set_task_routes,
+    upsert_profile,
+)
+from bookmark_memory.desktop.autostart import is_autostart_enabled, set_autostart
+from bookmark_memory.desktop.extension_installer import (
+    DeployedExtensionInfo,
+    deploy_bundled_extension,
+    detect_installed_browsers,
+    open_folder_in_file_manager,
+)
+from bookmark_memory.desktop.server_thread import LocalServerThread
+from bookmark_memory.desktop.settings import (
+    DesktopSettings,
+    default_data_dir,
+    load_desktop_settings,
+    load_local_env,
+    save_desktop_settings,
+    set_local_env_var,
+)
+from bookmark_memory.domain.enums import ProviderTier
+from bookmark_memory.storage.cas import ContentAddressedStore
+from bookmark_memory.storage.database import Database
+from bookmark_memory.storage.repository import FoundationRepository
+
+
+class DesktopController:
+    """Orquestra servidor local, extensão embutida, .env e configurações do app desktop."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.settings: DesktopSettings = load_desktop_settings(self.data_dir)
+        self.server: LocalServerThread | None = None
+        self.extension_info: DeployedExtensionInfo | None = None
+
+    def bootstrap(self, *, port: int | None = None, allow_lan: bool | None = None) -> None:
+        """Carrega .env, implanta extensão pareada via HMAC e sobe o servidor HTTP local."""
+        load_local_env(self.data_dir, inject_os_environ=True)
+
+        changed = False
+        if port is not None and port != self.settings.port:
+            self.settings.port = port
+            changed = True
+        if allow_lan is not None and allow_lan != self.settings.allow_lan:
+            self.settings.allow_lan = allow_lan
+            changed = True
+        if changed:
+            save_desktop_settings(self.data_dir, self.settings)
+
+        self.extension_info = deploy_bundled_extension(
+            self.data_dir,
+            service_url=self.settings.local_service_url(),
+        )
+        self.server = LocalServerThread(
+            self.data_dir,
+            host=self.settings.effective_bind_host(),
+            port=self.settings.port,
+            allow_lan=self.settings.allow_lan,
+        )
+        self.server.start()
+
+    def apply_settings(self, *, port: int, allow_lan: bool, autostart: bool) -> bool:
+        """Salva novas preferências, atualiza autostart, reemparelha extensão e reinicia API."""
+        self.settings = DesktopSettings(
+            host="127.0.0.1",
+            port=port,
+            allow_lan=allow_lan,
+            autostart=autostart,
+        )
+        save_desktop_settings(self.data_dir, self.settings)
+        set_autostart(autostart)
+        self.extension_info = deploy_bundled_extension(
+            self.data_dir,
+            service_url=self.settings.local_service_url(),
+        )
+        if self.server is None:
+            self.server = LocalServerThread(
+                self.data_dir,
+                host=self.settings.effective_bind_host(),
+                port=self.settings.port,
+                allow_lan=self.settings.allow_lan,
+            )
+            return self.server.start()
+        return self.server.restart(
+            host=self.settings.effective_bind_host(),
+            port=self.settings.port,
+            allow_lan=self.settings.allow_lan,
+        )
+
+    def redeploy_extension(self) -> DeployedExtensionInfo:
+        """Reextrai a extensão embutida e grava a chave HMAC compartilhada atual."""
+        self.extension_info = deploy_bundled_extension(
+            self.data_dir,
+            service_url=self.settings.local_service_url(),
+        )
+        return self.extension_info
+
+    def get_db_stats(self) -> dict[str, int]:
+        """Consulta contagens básicas na base SQLite local."""
+        db_path = self.data_dir / "bookmark_memory.db"
+        if not db_path.is_file():
+            return {
+                "bookmarks": 0,
+                "snapshots": 0,
+                "extractions": 0,
+                "syntheses": 0,
+                "roteiros": 0,
+            }
+        db = Database(db_path)
+        try:
+            db.initialize()
+            cas = ContentAddressedStore(self.data_dir / "cas")
+            repo = FoundationRepository(db, cas)
+            counts = repo.get_stats()
+            return {
+                "bookmarks": counts.get("bookmarks", 0),
+                "snapshots": counts.get("snapshots", 0),
+                "extractions": counts.get("extractions", 0),
+                "syntheses": counts.get("syntheses", 0),
+                "roteiros": counts.get("roteiros", 0),
+            }
+        finally:
+            db.close()
+
+    def shutdown(self) -> None:
+        """Encerra o servidor local com segurança."""
+        if self.server is not None:
+            self.server.stop()
+
+
+def build_tray_icon_image(size: int = 64) -> Any:
+    """Desenha o ícone Bookmark-to-Memory em memória (sem depender de arquivo externo)."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    # Fundo arredondado escuro (#0f172a) com borda ciano (#38bdf8)
+    margin = 4
+    draw.rounded_rectangle(
+        [margin, margin, size - margin, size - margin],
+        radius=14,
+        fill=(15, 23, 42, 255),
+        outline=(56, 189, 248, 255),
+        width=3,
+    )
+    # Fita de bookmark central (#38bdf8)
+    ribbon = [
+        (size * 0.30, size * 0.22),
+        (size * 0.70, size * 0.22),
+        (size * 0.70, size * 0.78),
+        (size * 0.50, size * 0.64),
+        (size * 0.30, size * 0.78),
+    ]
+    draw.polygon(ribbon, fill=(56, 189, 248, 255))
+    # Ponto de brilho (#f8fafc)
+    draw.ellipse(
+        [size * 0.44, size * 0.34, size * 0.56, size * 0.46],
+        fill=(248, 250, 252, 255),
+    )
+    return img
+
+
+def _run_headless_loop(controller: DesktopController) -> int:
+    """Fallback quando executado em ambiente sem display gráfico ou sem tkinter."""
+    ext_dir = controller.extension_info.target_dir if controller.extension_info else ""
+    print(f"[Bookmark-to-Memory] Serviço rodando em {controller.settings.local_service_url()}")
+    print(f"[Bookmark-to-Memory] Extensão embutida extraída em: {ext_dir}")
+    print("[Bookmark-to-Memory] Pressione Ctrl+C para encerrar.")
+    stop_event = threading.Event()
+
+    def _handle_sig(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+    try:
+        while not stop_event.is_set():
+            time.sleep(0.3)
+    finally:
+        controller.shutdown()
+    return 0
+
+
+def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False) -> int:
+    """Executa o app minimizado no tray icon com janela de configuração em Tkinter."""
+    try:
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+
+        import pystray
+    except Exception as exc:
+        print(
+            f"[Bookmark-to-Memory] Interface gráfica indisponível ({exc}). "
+            "Mantendo serviço em modo segundo plano."
+        )
+        return _run_headless_loop(controller)
+
+    root = tk.Tk()
+    root.title("Bookmark-to-Memory — Configurações")
+    root.geometry("660x540")
+    root.minsize(600, 480)
+    root.configure(bg="#0f172a")
+
+    style = ttk.Style(root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+    style.configure("TFrame", background="#0f172a")
+    style.configure("Card.TFrame", background="#1e293b")
+    style.configure("TLabel", background="#0f172a", foreground="#e2e8f0", font=("Segoe UI", 10))
+    style.configure(
+        "Title.TLabel", background="#0f172a", foreground="#f8fafc", font=("Segoe UI", 13, "bold")
+    )
+    style.configure(
+        "Muted.TLabel", background="#0f172a", foreground="#94a3b8", font=("Segoe UI", 9)
+    )
+    style.configure("TCheckbutton", background="#0f172a", foreground="#e2e8f0")
+    style.configure("TNotebook", background="#0f172a", borderwidth=0)
+    style.configure("TNotebook.Tab", padding=(12, 6), font=("Segoe UI", 9, "bold"))
+
+    # Cabeçalho
+    header = ttk.Frame(root, padding=(16, 12, 16, 6))
+    header.pack(fill="x")
+    ttk.Label(header, text="Bookmark-to-Memory", style="Title.TLabel").pack(side="left")
+    status_var = tk.StringVar(value="● Serviço ativo")
+    status_lbl = ttk.Label(header, textvariable=status_var, foreground="#34d399")
+    status_lbl.pack(side="right")
+
+    notebook = ttk.Notebook(root)
+    notebook.pack(fill="both", expand=True, padx=14, pady=(4, 12))
+
+    # --- Aba 1: Serviço & Extensão ---
+    tab_service = ttk.Frame(notebook, padding=14)
+    notebook.add(tab_service, text="Serviço & Extensão")
+
+    port_var = tk.StringVar(value=str(controller.settings.port))
+    lan_var = tk.BooleanVar(value=controller.settings.allow_lan)
+    autostart_var = tk.BooleanVar(value=controller.settings.autostart or is_autostart_enabled())
+
+    net_row = ttk.Frame(tab_service)
+    net_row.pack(fill="x", pady=(0, 8))
+    ttk.Label(net_row, text="Porta do serviço local:").pack(side="left")
+    ttk.Entry(net_row, textvariable=port_var, width=10).pack(side="left", padx=(8, 16))
+    ttk.Checkbutton(
+        net_row,
+        text="Permitir acesso na LAN (RFC1918)",
+        variable=lan_var,
+    ).pack(side="left")
+
+    ttk.Checkbutton(
+        tab_service,
+        text="Iniciar minimizado no tray com o sistema",
+        variable=autostart_var,
+    ).pack(anchor="w", pady=(0, 10))
+
+    service_msg_var = tk.StringVar(value="")
+
+    def _refresh_status() -> None:
+        running = bool(controller.server and controller.server.is_running)
+        if running:
+            bind = "LAN + localhost" if controller.settings.allow_lan else "localhost"
+            status_var.set(f"● Ativo ({bind}:{controller.settings.port})")
+            status_lbl.configure(foreground="#34d399")
+        else:
+            status_var.set("● Parado")
+            status_lbl.configure(foreground="#f87171")
+
+    def _save_network() -> None:
+        try:
+            new_port = int(port_var.get().strip())
+            if not (1024 <= new_port <= 65535):
+                raise ValueError("Porta deve estar entre 1024 e 65535.")
+        except ValueError as err:
+            messagebox.showerror("Porta inválida", str(err), parent=root)
+            return
+
+        ok = controller.apply_settings(
+            port=new_port,
+            allow_lan=lan_var.get(),
+            autostart=autostart_var.get(),
+        )
+        _refresh_status()
+        _refresh_extension_labels()
+        service_msg_var.set(
+            "Configurações salvas e serviço reiniciado."
+            if ok
+            else "Falha ao reiniciar o serviço (verifique se a porta está livre)."
+        )
+
+    ttk.Button(tab_service, text="Salvar e Reiniciar Serviço", command=_save_network).pack(
+        anchor="w", pady=(0, 6)
+    )
+    ttk.Label(tab_service, textvariable=service_msg_var, style="Muted.TLabel").pack(
+        anchor="w", pady=(0, 12)
+    )
+
+    ttk.Separator(tab_service, orient="horizontal").pack(fill="x", pady=8)
+    ttk.Label(
+        tab_service,
+        text="Extensão do Navegador (embutida e pareada automaticamente via HMAC-SHA256)",
+        font=("Segoe UI", 10, "bold"),
+    ).pack(anchor="w", pady=(4, 6))
+
+    ext_path_var = tk.StringVar(value="")
+    hmac_fp_var = tk.StringVar(value="")
+
+    def _refresh_extension_labels() -> None:
+        info = controller.extension_info
+        if info:
+            ext_path_var.set(str(info.target_dir))
+            hmac_fp_var.set(
+                f"Assinatura HMAC ativa (fingerprint: {info.signing_key_fingerprint}) "
+                f"— sem token manual."
+            )
+
+    _refresh_extension_labels()
+
+    path_entry = ttk.Entry(tab_service, textvariable=ext_path_var, state="readonly")
+    path_entry.pack(fill="x", pady=(0, 4))
+    ttk.Label(tab_service, textvariable=hmac_fp_var, style="Muted.TLabel").pack(
+        anchor="w", pady=(0, 8)
+    )
+
+    ext_btns = ttk.Frame(tab_service)
+    ext_btns.pack(fill="x", pady=(0, 8))
+
+    def _open_ext_folder() -> None:
+        if controller.extension_info:
+            open_folder_in_file_manager(controller.extension_info.target_dir)
+
+    def _copy_ext_path() -> None:
+        if controller.extension_info:
+            root.clipboard_clear()
+            root.clipboard_append(str(controller.extension_info.target_dir))
+            service_msg_var.set("Caminho da extensão copiado para a área de transferência.")
+
+    def _redeploy_ext() -> None:
+        controller.redeploy_extension()
+        _refresh_extension_labels()
+        service_msg_var.set("Extensão reextraída e pareada com a chave HMAC atual.")
+
+    ttk.Button(ext_btns, text="Abrir pasta da Extensão", command=_open_ext_folder).pack(
+        side="left", padx=(0, 8)
+    )
+    ttk.Button(ext_btns, text="Copiar caminho", command=_copy_ext_path).pack(
+        side="left", padx=(0, 8)
+    )
+    ttk.Button(ext_btns, text="Reemparelhar (HMAC)", command=_redeploy_ext).pack(side="left")
+
+    browsers = detect_installed_browsers()
+    browser_hint = (
+        "Navegadores detectados: " + ", ".join(b.name for b in browsers)
+        if browsers
+        else "Abra chrome://extensions, edge://extensions ou about:debugging no Firefox."
+    )
+    ttk.Label(
+        tab_service,
+        text=(
+            f"{browser_hint}\n"
+            "No navegador: ative o Modo do desenvolvedor → clique em "
+            "'Carregar sem compactação' e selecione a pasta acima. "
+            "Nenhum token precisa ser colado."
+        ),
+        style="Muted.TLabel",
+        wraplength=590,
+        justify="left",
+    ).pack(anchor="w", pady=(6, 0))
+
+    # --- Aba 2: Modelos de IA ---
+    tab_ai = ttk.Frame(notebook, padding=14)
+    notebook.add(tab_ai, text="Modelos de IA")
+
+    ai_msg_var = tk.StringVar(value="")
+    catalog_var = tk.StringVar(value="")
+    synthesis_var = tk.StringVar(value="")
+    roteiro_var = tk.StringVar(value="")
+
+    route_grid = ttk.Frame(tab_ai)
+    route_grid.pack(fill="x", pady=(0, 10))
+    ttk.Label(route_grid, text="Catálogo / Triagem:").grid(row=0, column=0, sticky="w", pady=3)
+    catalog_combo = ttk.Combobox(route_grid, textvariable=catalog_var, state="readonly", width=36)
+    catalog_combo.grid(row=0, column=1, sticky="ew", padx=8, pady=3)
+
+    ttk.Label(route_grid, text="Síntese Operacional:").grid(row=1, column=0, sticky="w", pady=3)
+    synthesis_combo = ttk.Combobox(
+        route_grid, textvariable=synthesis_var, state="readonly", width=36
+    )
+    synthesis_combo.grid(row=1, column=1, sticky="ew", padx=8, pady=3)
+
+    ttk.Label(route_grid, text="Roteiros:").grid(row=2, column=0, sticky="w", pady=3)
+    roteiro_combo = ttk.Combobox(route_grid, textvariable=roteiro_var, state="readonly", width=36)
+    roteiro_combo.grid(row=2, column=1, sticky="ew", padx=8, pady=3)
+    route_grid.columnconfigure(1, weight=1)
+
+    def _refresh_ai_combos() -> None:
+        store = load_routing_store(controller.data_dir)
+        ids = [""] + sorted(store.profiles.keys())
+        for combo in (catalog_combo, synthesis_combo, roteiro_combo):
+            combo["values"] = ids
+        catalog_var.set(store.routing.catalog or "")
+        synthesis_var.set(store.routing.synthesis or "")
+        roteiro_var.set(store.routing.roteiro or "")
+
+    def _save_routing() -> None:
+        try:
+            set_task_routes(
+                controller.data_dir,
+                catalog=catalog_var.get() or None,
+                synthesis=synthesis_var.get() or None,
+                roteiro=roteiro_var.get() or None,
+            )
+            ai_msg_var.set("Roteamento de modelos atualizado.")
+        except Exception as err:
+            messagebox.showerror("Erro ao salvar roteamento", str(err), parent=root)
+
+    ttk.Button(tab_ai, text="Salvar Roteamento", command=_save_routing).pack(
+        anchor="w", pady=(0, 10)
+    )
+
+    ttk.Separator(tab_ai, orient="horizontal").pack(fill="x", pady=6)
+    ttk.Label(
+        tab_ai,
+        text="Adicionar / Atualizar Perfil de Modelo (chave de API fica apenas no .env local)",
+        font=("Segoe UI", 9, "bold"),
+    ).pack(anchor="w", pady=(4, 6))
+
+    prof_id_var = tk.StringVar(value="local-fast")
+    prof_url_var = tk.StringVar(value="http://127.0.0.1:8082/v1")
+    prof_model_var = tk.StringVar(value="qwen3.5-4b")
+    prof_env_var = tk.StringVar(value="B2M_AI_API_KEY")
+    prof_key_var = tk.StringVar(value="")
+
+    form = ttk.Frame(tab_ai)
+    form.pack(fill="x")
+    fields = [
+        ("ID do perfil:", prof_id_var, False),
+        ("Base URL (OpenAI-compat):", prof_url_var, False),
+        ("Nome do modelo:", prof_model_var, False),
+        ("Variável de API key:", prof_env_var, False),
+        ("API key (salva em .env):", prof_key_var, True),
+    ]
+    for row_idx, (label_text, var, is_secret) in enumerate(fields):
+        ttk.Label(form, text=label_text).grid(row=row_idx, column=0, sticky="w", pady=3)
+        ttk.Entry(form, textvariable=var, show="*" if is_secret else "").grid(
+            row=row_idx, column=1, sticky="ew", padx=8, pady=3
+        )
+    form.columnconfigure(1, weight=1)
+
+    def _save_profile() -> None:
+        try:
+            env_name = prof_env_var.get().strip() or "B2M_AI_API_KEY"
+            if prof_key_var.get().strip():
+                set_local_env_var(controller.data_dir, env_name, prof_key_var.get().strip())
+                prof_key_var.set("")
+            profile = AIProfileConfig(
+                id=prof_id_var.get().strip(),
+                provider_name="llama.cpp",
+                tier=ProviderTier.LOCAL,
+                base_url=prof_url_var.get().strip(),
+                model=prof_model_var.get().strip(),
+                api_key_env=env_name,
+            )
+            upsert_profile(controller.data_dir, profile)
+            _refresh_ai_combos()
+            ai_msg_var.set(f"Perfil '{profile.id}' salvo com sucesso.")
+        except Exception as err:
+            messagebox.showerror("Erro ao salvar perfil", str(err), parent=root)
+
+    ttk.Button(tab_ai, text="Salvar Perfil de IA", command=_save_profile).pack(
+        anchor="w", pady=(8, 4)
+    )
+    ttk.Label(tab_ai, textvariable=ai_msg_var, style="Muted.TLabel").pack(anchor="w")
+    _refresh_ai_combos()
+
+    # --- Aba 3: Base de Dados ---
+    tab_db = ttk.Frame(notebook, padding=14)
+    notebook.add(tab_db, text="Base de Dados")
+
+    ttk.Label(tab_db, text=f"Diretório de dados: {controller.data_dir}").pack(
+        anchor="w", pady=(0, 8)
+    )
+    stats_var = tk.StringVar(value="")
+
+    def _refresh_stats() -> None:
+        stats = controller.get_db_stats()
+        stats_var.set(
+            f"Favoritos catalogados: {stats['bookmarks']}\n"
+            f"Snapshots imutáveis: {stats['snapshots']}\n"
+            f"Extrações de conteúdo: {stats['extractions']}\n"
+            f"Sínteses de IA: {stats['syntheses']}\n"
+            f"Roteiros operacionais: {stats['roteiros']}"
+        )
+
+    _refresh_stats()
+    ttk.Label(tab_db, textvariable=stats_var, justify="left").pack(anchor="w", pady=(0, 12))
+
+    db_btns = ttk.Frame(tab_db)
+    db_btns.pack(anchor="w")
+    ttk.Button(db_btns, text="Atualizar Estatísticas", command=_refresh_stats).pack(
+        side="left", padx=(0, 8)
+    )
+    ttk.Button(
+        db_btns,
+        text="Abrir pasta de dados",
+        command=lambda: open_folder_in_file_manager(controller.data_dir),
+    ).pack(side="left")
+
+    # --- Controle da janela + Tray Icon ---
+    _refresh_status()
+
+    def _show_window() -> None:
+        _refresh_status()
+        _refresh_stats()
+        _refresh_ai_combos()
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+
+    def _hide_window() -> None:
+        root.withdraw()
+
+    root.protocol("WM_DELETE_WINDOW", _hide_window)
+    if not show_on_start:
+        root.withdraw()
+
+    tray_icon_holder: dict[str, Any] = {"icon": None}
+
+    def _quit_app() -> None:
+        icon = tray_icon_holder.get("icon")
+        if icon is not None:
+            try:
+                icon.stop()
+            except Exception:
+                pass
+        controller.shutdown()
+        root.after(0, root.destroy)
+
+    def _on_tray_open(_icon: Any, _item: Any) -> None:
+        root.after(0, _show_window)
+
+    def _on_tray_ext(_icon: Any, _item: Any) -> None:
+        if controller.extension_info:
+            open_folder_in_file_manager(controller.extension_info.target_dir)
+
+    def _on_tray_restart(_icon: Any, _item: Any) -> None:
+        if controller.server is not None:
+            controller.server.restart()
+        root.after(0, _refresh_status)
+
+    def _on_tray_quit(_icon: Any, _item: Any) -> None:
+        _quit_app()
+
+    menu = pystray.Menu(
+        pystray.MenuItem("Abrir Configurações", _on_tray_open, default=True),
+        pystray.MenuItem("Abrir pasta da Extensão", _on_tray_ext),
+        pystray.MenuItem("Reiniciar Serviço", _on_tray_restart),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Sair", _on_tray_quit),
+    )
+    icon = pystray.Icon(
+        "bookmark_to_memory",
+        build_tray_icon_image(),
+        "Bookmark-to-Memory",
+        menu,
+    )
+    tray_icon_holder["icon"] = icon
+
+    tray_thread = threading.Thread(target=icon.run, name="b2m-tray-icon", daemon=True)
+    tray_thread.start()
+
+    try:
+        root.mainloop()
+    finally:
+        if tray_icon_holder.get("icon") is not None:
+            try:
+                tray_icon_holder["icon"].stop()
+            except Exception:
+                pass
+        controller.shutdown()
+    return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="b2m-desktop",
+        description="Bookmark-to-Memory — App desktop (tray icon + configuração + API local)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Diretório de dados locais (padrão do sistema operacional).",
+    )
+    parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Abre a janela de configuração imediatamente ao iniciar (padrão: minimizado no tray).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Sobrescreve a porta HTTP local.",
+    )
+    parser.add_argument(
+        "--allow-lan",
+        action="store_true",
+        default=None,
+        help="Permite acesso da extensão a partir de IPs privados na LAN (RFC1918).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    data_dir = args.data_dir or default_data_dir()
+    controller = DesktopController(data_dir)
+    controller.bootstrap(port=args.port, allow_lan=args.allow_lan)
+    return run_desktop_ui(controller, show_on_start=args.show)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

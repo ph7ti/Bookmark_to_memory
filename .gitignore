@@ -21,6 +21,10 @@ favoritos_*.html
 *.sqlite3
 .env
 .env.*
+.app_signing_key
+.local_api_token
+installed_extension/
+*.spec
 
 # Node / Extension (future Stage 7)
 node_modules/

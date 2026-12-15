@@ -25,6 +25,10 @@ api = [
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
 ]
+desktop = [
+    "pystray>=0.19.5",
+    "Pillow>=10.4.0",
+]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.6.0",
@@ -32,6 +36,7 @@ dev = [
 
 [project.scripts]
 b2m = "bookmark_memory.cli:app"
+b2m-desktop = "bookmark_memory.desktop.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

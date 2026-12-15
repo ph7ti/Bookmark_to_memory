@@ -3,7 +3,7 @@
  * e envia deltas idempotentes apenas dos favoritos autorizados ao serviço local.
  */
 
-import { apiFetch, loadConfig } from "./api.js";
+import { apiFetch, hasBundledSigningKey, loadConfig } from "./api.js";
 
 const PREFS_KEY = "selectionPrefs";
 
@@ -121,8 +121,8 @@ export async function listBookmarksInFolder(folderId, includeSubfolders = true) 
 
 export async function syncSelectedBookmarks(items) {
   const cfg = await loadConfig();
-  if (!cfg.localToken) {
-    throw new Error("Configure o token Bearer do serviço local antes de sincronizar.");
+  if (!hasBundledSigningKey()) {
+    throw new Error("Extensão sem chave HMAC embutida. Abra o app desktop para parear automaticamente.");
   }
   if (!items || items.length === 0) {
     return { created: 0, updated: 0, skipped: 0, total: 0, bookmarkIds: [] };
@@ -164,8 +164,8 @@ export async function syncAllBookmarks() {
 
 async function pushSingleDeltaIfAllowed(node) {
   if (!node || !node.url) return;
+  if (!hasBundledSigningKey()) return;
   const cfg = await loadConfig();
-  if (!cfg.localToken) return;
 
   const prefs = await loadSelectionPrefs();
   if (

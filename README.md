@@ -13,9 +13,29 @@ Transforma favoritos de navegador em uma **memória operacional pessoal**: pesqu
 - **SQLite dono da verdade:** Markdown e Obsidian são espelhos de uma via; edições humanas voltam apenas por importação explícita (`b2m import-note`).
 - **Privacidade por classe:** `publico`, `autenticado`, `interno` e `pessoal`, com classificação determinística pré-captura e *hard gate* no roteador de IA.
 - **Validação real:** `validado_em_execucao` só existe mediante relatório externo (`relatorio.v1`) com casamento exato de `(roteiro_id, roteiro_version, roteiro_hash)`.
-- **Fronteira de segurança:** chaves de provedores de IA vivem apenas no serviço local (nunca na extensão); o serviço HTTP escuta estritamente em `127.0.0.1` com token Bearer local + proteção contra DNS rebinding.
+- **Fronteira de segurança:** chaves de provedores de IA vivem apenas no serviço local (`<data_dir>/.env`, `chmod 0600` — nunca na extensão); a comunicação extensão ↔ aplicativo usa assinatura compartilhada **HMAC-SHA256** (`X-B2M-Timestamp` + `X-B2M-Signature`, sem token manual) + proteção anti-DNS rebinding (localhost ou LAN privada RFC1918 opcional).
 
-## Instalação e uso rápido
+## Aplicativo Desktop (Tray Icon + GUI + Extensão Embutida)
+
+A experiência principal é um executável desktop multiplataforma (**Linux** e **Windows**) que inicia minimizado na bandeja do sistema (*system tray*), abre a janela apenas para configuração e já traz a extensão embutida e pré-pareada via HMAC-SHA256 (100% offline):
+
+```bash
+# Instalar dependências desktop (inclui pystray e Pillow; no Linux instale também python3-tk)
+python3 -m venv .venv
+.venv/bin/pip install -e ".[api,capture,desktop,dev]"
+
+# Executar em modo desktop (use --show na primeira vez para abrir a janela de configuração)
+.venv/bin/b2m-desktop --show
+```
+
+### Gerar executável único (PyInstaller)
+
+- **Linux:** `./packaging/build_linux.sh` → gera `dist/Bookmark_to_memory`
+- **Windows (PowerShell):** `.\packaging\build_windows.ps1` → gera `dist\Bookmark_to_memory.exe`
+
+Ao iniciar, o executável extrai automaticamente a extensão já pareada em `<data_dir>/installed_extension` (sem precisar baixar separadamente nem colar token). Na aba **Serviço & Extensão**, clique em **Abrir pasta da Extensão** e carregue-a em `chrome://extensions` (ou `edge://extensions` / `about:debugging` no Firefox).
+
+## Uso via CLI (opcional / automação)
 
 ```bash
 python3 -m venv .venv

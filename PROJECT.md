@@ -1,7 +1,7 @@
 # Bookmark_to_memory — Diretriz do Projeto
 
 Status: diretriz ativa, base para implementação.
-Versão: 1.1 — 2026-12-14
+Versão: 1.2 — 2026-12-15
 Papel deste arquivo: fonte de verdade do produto. Toda decisão futura é comparada com ele; divergência exige atualização explícita deste documento, não decisão implícita no código.
 
 ---
@@ -272,14 +272,15 @@ Falha mesmo se tecnicamente funcionar:
 
 ## 22. Decisões técnicas fechadas para v1
 
-Decisões aprovadas em 2026-12-14 (encerrando pendências da v1.0):
+Decisões aprovadas em 2026-12-14 e atualizadas em 2026-12-15 (v1.2):
 
-- **Stack do serviço local e CLI:** Python 3.12 (SQLite com FTS5, Pydantic v2, FastAPI, Typer, HTTPX, Trafilatura).
-- **Primeiro destino de captura (extensão):** Chromium MV3 primeiro, escrita como WebExtension portável para Firefox. Importação de arquivo HTML de favoritos suportada como caminho alternativo (inclusive mobile).
-- **Runtime local de IA:** qualquer runtime compatível com a API OpenAI local (`llama.cpp` server, Ollama ou LM Studio), configurável por endpoint. A escolha do modelo de referência para catalogação local continua sujeita à medição empírica em conjunto de referência com gabarito (Seção 12).
+- **Stack do serviço local e app desktop:** Python 3.12 (SQLite com FTS5, Pydantic v2, FastAPI, Uvicorn, HTTPX, Trafilatura, `pystray` + `tkinter` empacotáveis via PyInstaller para Linux e Windows).
+- **Ponto de entrada principal:** executável desktop multiplataforma (Linux e Windows) rodando minimizado em **tray icon** com janela GUI apenas para configuração; a CLI `b2m` permanece disponível internamente para automação, harness e testes.
+- **Distribuição da extensão (100% offline):** a extensão Chromium MV3 (portável para Firefox) é **embutida no executável desktop**, extraída automaticamente na inicialização já pareada e acompanhada de assistente guiado de 1 clique na GUI para carregamento no navegador (sem download separado). Importação de arquivo HTML de favoritos mantida como caminho alternativo.
+- **Runtime local de IA e roteamento:** qualquer runtime compatível com a API OpenAI local (`llama.cpp`, Ollama, LM Studio), com perfis nomeados e roteamento independente por tarefa (`catalog` leve vs. `synthesis`/`roteiro` rico).
 - **Formato canônico de roteiro e relatório:** JSON Schema versionado (`roteiro.v1`, `relatorio.v1`) em JSON/YAML + espelho Markdown gerado deterministicamente.
-- **Estratégia de busca:** híbrida em fases — FTS5 (BM25 + filtros estruturados) na Etapa 3, evoluindo para busca híbrida com vetores + Reciprocal Rank Fusion (RRF) na Etapa 4.
-- **Comunicação extensão ↔ serviço local:** HTTP estritamente em `127.0.0.1` com token local secreto (`Bearer`) e verificação estrita de `Host`/`Origin` contra DNS rebinding; CLI e harness operam localmente contra o serviço/base sem expor rede externa.
+- **Estratégia de busca:** híbrida em fases — FTS5 (BM25 + filtros estruturados) + vetorial com Reciprocal Rank Fusion (RRF).
+- **Comunicação extensão ↔ serviço local:** HTTP em loopback (`127.0.0.1`) — ou rede privada LAN (RFC1918) quando explicitamente habilitado na GUI — autenticado por **assinatura HMAC-SHA256 com chave compartilhada** injetada automaticamente pelo app desktop na extensão embutida (eliminando cópia manual de token), mantendo proteção de `Host` contra DNS rebinding e validação estrita de `Origin`. Chaves de provedores de IA continuam exclusivas do serviço local.
 
 ## 23. Glossário
 

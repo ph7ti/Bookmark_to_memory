@@ -1,12 +1,13 @@
 # Bookmark_to_memory
 
 ## Fonte de verdade
-`PROJECT.md` na raiz é a diretriz do projeto (v1.1, 2026-12-14). Toda decisão nova é comparada com ele; divergência exige atualizar o documento explicitamente.
+`PROJECT.md` na raiz é a diretriz do projeto (v1.2, 2026-12-15). Toda decisão nova é comparada com ele; divergência exige atualizar o documento explicitamente.
 
 ## Decisões fixadas
-- Extensão + serviço local. A extensão é cliente: não armazena a base, não guarda chaves de API.
-- Stack do serviço local: Python 3.12 (SQLite/FTS5, Pydantic, FastAPI, Typer, HTTPX, Trafilatura).
-- Comunicação extensão ↔ serviço local: HTTP em `127.0.0.1` com token secreto local + validação estrita de `Host`/`Origin`. Alvo v1: Chromium MV3 (WebExtension portável para Firefox).
+- Aplicativo desktop (tray icon + janela de configuração) + extensão embutida. A extensão é cliente fino: não armazena a base e não guarda chaves de IA.
+- Stack do serviço local: Python 3.12 (SQLite/FTS5, Pydantic, FastAPI, Uvicorn, Tkinter/pystray, Typer, HTTPX, Trafilatura).
+- Comunicação extensão ↔ serviço local: HTTP em `127.0.0.1` (ou LAN privada RFC1918 opcional) autenticado por **chave HMAC-SHA256 compartilhada** (`X-B2M-Timestamp` + `X-B2M-Signature`, janela ±5 min, zero token manual) + validação estrita de `Host`/`Origin`. Bearer token mantido apenas para compatibilidade CLI/harness.
+- Empacotamento desktop 100% offline via PyInstaller (`packaging/build_linux.sh` e `packaging/build_windows.ps1`), extraindo `extension/` com `src/signing_config.js` pré-pareado automaticamente.
 - A extensão só orienta e produz roteiros. Execução fica em harness externo.
 - Backup confiável = snapshot "as is" da página, imutável, endereçado por SHA-256 em CAS comprimido em disco e indexado no SQLite. Síntese é derivado versionado, nunca substituto da fonte.
 - Separação entre `bookmark` (entidade canônica por URL normalizada) e `bookmark_source_ref` (referência por navegador/perfil/importação HTML).

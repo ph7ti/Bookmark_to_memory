@@ -26,7 +26,11 @@ from bookmark_memory.ai.config import (
 from bookmark_memory.ai.embeddings import hybrid_search_bookmarks, index_embeddings
 from bookmark_memory.ai.router import TaskKind
 from bookmark_memory.ai.synthesis import LoginPageDiscardedError
-from bookmark_memory.api.security import LocalSecurityMiddleware, load_or_create_local_token
+from bookmark_memory.api.security import (
+    LocalSecurityMiddleware,
+    load_or_create_local_token,
+    load_or_create_signing_key,
+)
 from bookmark_memory.capture.pipeline import CapturePipeline
 from bookmark_memory.catalog.curation import inspect_bookmark
 from bookmark_memory.catalog.search import SearchFilters, search_bookmarks
@@ -94,13 +98,20 @@ class SelectiveProcessRequest(BaseModel):
     run_catalog: bool = False
 
 
-def create_app(data_dir: Path, *, api_token: str | None = None) -> FastAPI:
+def create_app(
+    data_dir: Path,
+    *,
+    api_token: str | None = None,
+    signing_key: str | None = None,
+    allow_lan: bool = False,
+) -> FastAPI:
     """Cria a aplicação FastAPI vinculada à base SQLite + CAS em `data_dir`."""
     db = Database(data_dir / "memory.db")
     db.migrate()
     cas = ContentAddressedStore(data_dir / "cas")
     repo = FoundationRepository(db, cas)
     token = api_token or load_or_create_local_token(data_dir)
+    hmac_key = signing_key or load_or_create_signing_key(data_dir)
 
     app = FastAPI(
         title="Bookmark_to_memory Local Service",
@@ -108,10 +119,17 @@ def create_app(data_dir: Path, *, api_token: str | None = None) -> FastAPI:
         docs_url=None,
         redoc_url=None,
     )
-    app.add_middleware(LocalSecurityMiddleware, api_token=token)
+    app.add_middleware(
+        LocalSecurityMiddleware,
+        api_token=token,
+        signing_key=hmac_key,
+        allow_lan=allow_lan,
+    )
     app.state.repo = repo
     app.state.db = db
     app.state.api_token = token
+    app.state.signing_key = hmac_key
+    app.state.allow_lan = allow_lan
 
     @app.get("/health")
     def health() -> dict[str, str]:

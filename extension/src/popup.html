@@ -108,11 +108,9 @@
 
     <section id="tab-config" class="panel">
       <form id="config-form" class="stack">
-        <label>URL do serviço local (somente loopback)
+        <div id="hmac-status" class="meta-box">Verificando assinatura HMAC compartilhada...</div>
+        <label><span>URL do serviço (loopback ou IP privado na LAN)</span>
           <input id="cfg-url" type="text" value="http://127.0.0.1:8765" />
-        </label>
-        <label><span>Token Bearer local (<code>.local_api_token</code> — nunca chave de IA!)</span>
-          <input id="cfg-token" type="password" placeholder="Cole o token de b2m serve --print-token" />
         </label>
         <label>ID do perfil deste navegador
           <input id="cfg-profile" type="text" value="chromium-default" />

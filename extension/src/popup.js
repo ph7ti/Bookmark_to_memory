@@ -1,4 +1,4 @@
-import { apiFetch, loadConfig, saveConfig } from "./api.js";
+import { apiFetch, hasBundledSigningKey, loadConfig, saveConfig } from "./api.js";
 
 const PREFS_KEY = "selectionPrefs";
 
@@ -457,8 +457,15 @@ async function saveAIRouting(e) {
 async function initConfigForm() {
   const cfg = await loadConfig();
   document.getElementById("cfg-url").value = cfg.serviceUrl;
-  document.getElementById("cfg-token").value = cfg.localToken;
   document.getElementById("cfg-profile").value = cfg.profileId;
+  const hmacEl = document.getElementById("hmac-status");
+  if (hasBundledSigningKey()) {
+    hmacEl.innerHTML =
+      "<strong>Assinatura HMAC compartilhada ativa</strong> — pareamento automático com o app desktop (sem token manual).";
+  } else {
+    hmacEl.innerHTML =
+      "<strong>Chave HMAC ausente</strong> — carregue a pasta da extensão gerada pelo app desktop.";
+  }
 
   document.getElementById("config-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -466,7 +473,6 @@ async function initConfigForm() {
     try {
       await saveConfig({
         serviceUrl: document.getElementById("cfg-url").value.trim(),
-        localToken: document.getElementById("cfg-token").value.trim(),
         profileId: document.getElementById("cfg-profile").value.trim() || "chromium-default",
       });
       msg.textContent = "Configuração salva. Testando conexão...";

@@ -344,5 +344,7 @@ def test_local_server_thread_and_desktop_controller_lifecycle(tmp_path: Path) ->
         assert (ctrl.extension_info.target_dir / "src" / "signing_config.js").is_file()
         stats = ctrl.get_db_stats()
         assert stats["bookmarks"] == 0
+        # Garante que get_db_stats lê corretamente o memory.db criado pela API
+        assert (ctrl.data_dir / "memory.db").is_file()
     finally:
         ctrl.shutdown()

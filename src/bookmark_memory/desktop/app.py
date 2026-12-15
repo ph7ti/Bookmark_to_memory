@@ -115,7 +115,7 @@ class DesktopController:
 
     def get_db_stats(self) -> dict[str, int]:
         """Consulta contagens básicas na base SQLite local."""
-        db_path = self.data_dir / "bookmark_memory.db"
+        db_path = self.data_dir / "memory.db"
         if not db_path.is_file():
             return {
                 "bookmarks": 0,
@@ -125,20 +125,17 @@ class DesktopController:
                 "roteiros": 0,
             }
         db = Database(db_path)
-        try:
-            db.initialize()
-            cas = ContentAddressedStore(self.data_dir / "cas")
-            repo = FoundationRepository(db, cas)
-            counts = repo.get_stats()
-            return {
-                "bookmarks": counts.get("bookmarks", 0),
-                "snapshots": counts.get("snapshots", 0),
-                "extractions": counts.get("extractions", 0),
-                "syntheses": counts.get("syntheses", 0),
-                "roteiros": counts.get("roteiros", 0),
-            }
-        finally:
-            db.close()
+        db.migrate()
+        cas = ContentAddressedStore(self.data_dir / "cas")
+        repo = FoundationRepository(db, cas)
+        counts = repo.get_stats()
+        return {
+            "bookmarks": counts.get("bookmarks", 0),
+            "snapshots": counts.get("snapshots", 0),
+            "extractions": counts.get("extractions", 0),
+            "syntheses": counts.get("syntheses", 0),
+            "roteiros": counts.get("roteiros", 0),
+        }
 
     def shutdown(self) -> None:
         """Encerra o servidor local com segurança."""

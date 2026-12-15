@@ -30,6 +30,8 @@ echo "==> Gerando executável Linux (dist/Bookmark_to_memory)..."
   --name "Bookmark_to_memory" \
   --paths "src" \
   --add-data "extension:extension" \
+  --collect-data "trafilatura" \
+  --collect-data "certifi" \
   --hidden-import "uvicorn.logging" \
   --hidden-import "uvicorn.loops.auto" \
   --hidden-import "uvicorn.protocols.http.auto" \

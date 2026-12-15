@@ -28,6 +28,8 @@ Write-Host "==> Gerando executável Windows (dist\Bookmark_to_memory.exe)..."
     --name "Bookmark_to_memory" `
     --paths "src" `
     --add-data "extension;extension" `
+    --collect-data "trafilatura" `
+    --collect-data "certifi" `
     --hidden-import "uvicorn.logging" `
     --hidden-import "uvicorn.loops.auto" `
     --hidden-import "uvicorn.protocols.http.auto" `

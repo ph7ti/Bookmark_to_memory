@@ -85,6 +85,24 @@
         </div>
       </form>
       <p id="config-msg" class="status-msg"></p>
+      <hr style="border:0;border-top:1px solid #334155;margin:10px 0;" />
+      <form id="routing-form" class="stack">
+        <div class="hint">
+          <strong>Roteamento de IA (perfis do serviço local):</strong> escolha modelos distintos
+          para triagem rápida e síntese/roteiros (chaves ficam apenas no serviço local).
+        </div>
+        <label>Catálogo rápido / triagem (<code>catalog</code>)
+          <select id="route-catalog"><option value="">(não configurado)</option></select>
+        </label>
+        <label>Síntese operacional rica (<code>synthesis</code>)
+          <select id="route-synthesis"><option value="">(não configurado)</option></select>
+        </label>
+        <label>Geração de roteiros (<code>roteiro</code>)
+          <select id="route-roteiro"><option value="">(não configurado)</option></select>
+        </label>
+        <button type="submit">Salvar roteamento de IA</button>
+      </form>
+      <p id="routing-msg" class="status-msg"></p>
     </section>
   </main>
 

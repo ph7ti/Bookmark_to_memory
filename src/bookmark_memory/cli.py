@@ -16,6 +16,15 @@ from bookmark_memory.ai.benchmark import (
     load_golden_dataset,
     render_benchmark_markdown,
 )
+from bookmark_memory.ai.catalog_triage import catalog_bookmark, catalog_pending_batch
+from bookmark_memory.ai.config import (
+    AIProfileConfig,
+    ConfiguredAIRouter,
+    load_routing_store,
+    resolve_profile_for_task,
+    set_task_routes,
+    upsert_profile,
+)
 from bookmark_memory.ai.embeddings import hybrid_search_bookmarks, index_embeddings
 from bookmark_memory.ai.providers import OpenAICompatibleProvider, ProviderConfig
 from bookmark_memory.ai.router import AIRouter, BudgetGuard, TaskKind, simulate_batch_cost
@@ -81,10 +90,12 @@ schemas_app = typer.Typer(help="Exportação e inspeção dos JSON Schemas versi
 topic_app = typer.Typer(help="Gestão de tópicos curados e atribuições a favoritos.")
 roteiro_app = typer.Typer(help="Geração, revisão humana e exportação de roteiros (`roteiro.v1`).")
 report_app = typer.Typer(help="Ingestão e auditoria de relatórios externos (`relatorio.v1`).")
+ai_app = typer.Typer(help="Perfis de modelos e roteamento por tarefa (catalog/synthesis/roteiro).")
 app.add_typer(schemas_app, name="schemas")
 app.add_typer(topic_app, name="topic")
 app.add_typer(roteiro_app, name="roteiro")
 app.add_typer(report_app, name="report")
+app.add_typer(ai_app, name="ai")
 
 console = Console()
 
@@ -598,11 +609,146 @@ def cmd_hybrid_search(
     console.print(table)
 
 
+@ai_app.command("add-profile")
+def cmd_ai_add_profile(
+    profile_id: Annotated[str, typer.Argument(help="Identificador curto (ex.: local-fast).")],
+    base_url: Annotated[str, typer.Option("--base-url")],
+    model: Annotated[str, typer.Option("--model")],
+    provider_name: Annotated[str, typer.Option("--provider")] = "llama.cpp",
+    tier: Annotated[ProviderTier, typer.Option("--tier")] = ProviderTier.LOCAL,
+    quantization: Annotated[str | None, typer.Option("--quantization")] = None,
+    api_key_env: Annotated[str, typer.Option("--api-key-env")] = "B2M_AI_API_KEY",
+    max_chars: Annotated[int, typer.Option("--max-chars")] = 6000,
+    timeout_seconds: Annotated[float, typer.Option("--timeout")] = 120.0,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Cadastra ou atualiza um perfil nomeado de IA em `<data_dir>/ai_routing.yaml`."""
+    try:
+        profile = AIProfileConfig(
+            id=profile_id,
+            provider_name=provider_name,
+            tier=tier,
+            base_url=base_url,
+            model=model,
+            quantization=quantization,
+            api_key_env=api_key_env,
+            max_chars=max_chars,
+            timeout_seconds=timeout_seconds,
+        )
+    except ValidationError as exc:
+        console.print(f"[red]Perfil inválido:[/red]\n{exc}")
+        raise typer.Exit(code=1) from exc
+
+    upsert_profile(data_dir, profile)
+    console.print(
+        f"[green]Perfil {profile.id!r} salvo[/green] "
+        f"({profile.provider_name} / {profile.model}, tier={profile.tier.value})"
+    )
+
+
+@ai_app.command("set-route")
+def cmd_ai_set_route(
+    catalog: Annotated[str | None, typer.Option("--catalog")] = None,
+    synthesis: Annotated[str | None, typer.Option("--synthesis")] = None,
+    roteiro: Annotated[str | None, typer.Option("--roteiro")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Define qual perfil de IA atende cada tarefa (`catalog`, `synthesis`, `roteiro`)."""
+    try:
+        store = set_task_routes(
+            data_dir,
+            catalog=catalog,
+            synthesis=synthesis,
+            roteiro=roteiro,
+        )
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    console.print("[green]Roteamento atualizado:[/green]")
+    console.print(f"  catalog:   {store.routing.catalog or '-'}")
+    console.print(f"  synthesis: {store.routing.synthesis or '-'}")
+    console.print(f"  roteiro:   {store.routing.roteiro or '-'}")
+
+
+@ai_app.command("profiles")
+def cmd_ai_profiles(
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Lista perfis de IA configurados e o roteamento ativo por tarefa."""
+    store = load_routing_store(data_dir)
+    if not store.profiles:
+        console.print("[yellow]Nenhum perfil configurado. Use 'b2m ai add-profile'.[/yellow]")
+        return
+
+    table = Table(title="Perfis de IA")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Provedor")
+    table.add_column("Modelo")
+    table.add_column("Tier", style="magenta")
+    table.add_column("MaxChars", justify="right")
+    for p in store.profiles.values():
+        table.add_row(p.id, p.provider_name, p.model, p.tier.value, str(p.max_chars))
+    console.print(table)
+    console.print(
+        f"Rotas ativas -> catalog={store.routing.catalog or '-'} | "
+        f"synthesis={store.routing.synthesis or '-'} | "
+        f"roteiro={store.routing.roteiro or '-'}"
+    )
+
+
+@app.command("catalog")
+def cmd_catalog(
+    max_items: Annotated[int, typer.Option("--max-items")] = 20,
+    bookmark_id: Annotated[str | None, typer.Option("--bookmark-id")] = None,
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+) -> None:
+    """Executa triagem/catalogação rápida (`TaskKind.CATALOG`) com o perfil leve configurado."""
+    db, _, repo = _open_repo(data_dir)
+    db.migrate()
+    store = load_routing_store(data_dir)
+    try:
+        resolved = resolve_profile_for_task(store, TaskKind.CATALOG, override_profile_id=profile)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    with ConfiguredAIRouter(
+        store,
+        task_overrides={TaskKind.CATALOG: resolved.id},
+    ) as router:
+        if bookmark_id:
+            try:
+                item_res = catalog_bookmark(repo, router, bookmark_id, max_chars=resolved.max_chars)
+            except (KeyError, ValueError, PrivacyPolicyViolation) as exc:
+                console.print(f"[red]Falha na catalogação:[/red] {exc}")
+                raise typer.Exit(code=1) from exc
+            console.print(
+                f"[green]Catalogado {item_res.bookmark_id}[/green] "
+                f"(valor={item_res.operational_value}, "
+                f"tópicos={', '.join(item_res.topics_assigned) or '-'})"
+            )
+        else:
+            batch = catalog_pending_batch(
+                repo,
+                router,
+                max_items=max_items,
+                max_chars=resolved.max_chars,
+            )
+            console.print(f"[green]Lote de catálogo concluído[/green] (job: {batch.job_id})")
+            console.print(
+                f"  Processados={batch.processed} | Catalogados={batch.cataloged} | "
+                f"Logins descartados={batch.discarded_login} | Falhas={batch.failed}"
+            )
+
+
 @app.command("synthesize")
 def cmd_synthesize(
     bookmark_id: Annotated[str, typer.Argument()],
-    base_url: Annotated[str, typer.Option("--base-url")],
-    model: Annotated[str, typer.Option("--model")],
+    base_url: Annotated[str | None, typer.Option("--base-url")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
     provider_name: Annotated[str, typer.Option("--provider")] = "llama.cpp",
     tier: Annotated[ProviderTier, typer.Option("--tier")] = ProviderTier.LOCAL,
     quantization: Annotated[str | None, typer.Option("--quantization")] = None,
@@ -610,24 +756,39 @@ def cmd_synthesize(
     budget_limit: Annotated[float | None, typer.Option("--budget-usd")] = None,
     data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
 ) -> None:
-    """Gera uma nova versão imutável de síntese com citações verificadas e proveniência."""
+    """Gera nova síntese imutável (usa rota `synthesis` se --base-url/--model omitidos)."""
     db, _, repo = _open_repo(data_dir)
     db.migrate()
-    cfg = ProviderConfig(
-        name=provider_name,
-        tier=tier,
-        base_url=base_url,
-        model=model,
-        api_key=os.environ.get(api_key_env, ""),
-        quantization=quantization,
-    )
+
+    if base_url and model:
+        cfg = ProviderConfig(
+            name=provider_name,
+            tier=tier,
+            base_url=base_url,
+            model=model,
+            api_key=os.environ.get(api_key_env, ""),
+            quantization=quantization,
+        )
+        max_chars = 6000
+    else:
+        store = load_routing_store(data_dir)
+        try:
+            resolved = resolve_profile_for_task(
+                store, TaskKind.SYNTHESIS, override_profile_id=profile
+            )
+        except KeyError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
+        cfg = resolved.to_provider_config()
+        max_chars = resolved.max_chars
+
     with OpenAICompatibleProvider(cfg) as provider:
         router = AIRouter(
             {TaskKind.SYNTHESIS: provider},
             budget_guard=BudgetGuard(limit_usd=budget_limit),
         )
         try:
-            res = synthesize_bookmark(repo, router, bookmark_id)
+            res = synthesize_bookmark(repo, router, bookmark_id, max_chars=max_chars)
         except (KeyError, ValueError, PrivacyPolicyViolation) as exc:
             console.print(f"[red]Falha na síntese:[/red] {exc}")
             raise typer.Exit(code=1) from exc
@@ -713,25 +874,38 @@ def cmd_roteiro_generate(
         list[str],
         typer.Option("--bookmark", help="ID(s) de favorito com snapshot capturado."),
     ],
-    base_url: Annotated[str, typer.Option("--base-url")],
-    model: Annotated[str, typer.Option("--model")],
+    base_url: Annotated[str | None, typer.Option("--base-url")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
     provider_name: Annotated[str, typer.Option("--provider")] = "llama.cpp",
     tier: Annotated[ProviderTier, typer.Option("--tier")] = ProviderTier.LOCAL,
     quantization: Annotated[str | None, typer.Option("--quantization")] = None,
     api_key_env: Annotated[str, typer.Option("--api-key-env")] = "B2M_AI_API_KEY",
     data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
 ) -> None:
-    """Gera uma nova versão de roteiro (`sintetizado`) ancorada nos snapshots informados."""
+    """Gera uma nova versão de roteiro (`sintetizado`) usando a rota `roteiro` ou flags."""
     db, _, repo = _open_repo(data_dir)
     db.migrate()
-    cfg = ProviderConfig(
-        name=provider_name,
-        tier=tier,
-        base_url=base_url,
-        model=model,
-        api_key=os.environ.get(api_key_env, ""),
-        quantization=quantization,
-    )
+    if base_url and model:
+        cfg = ProviderConfig(
+            name=provider_name,
+            tier=tier,
+            base_url=base_url,
+            model=model,
+            api_key=os.environ.get(api_key_env, ""),
+            quantization=quantization,
+        )
+    else:
+        store = load_routing_store(data_dir)
+        try:
+            resolved = resolve_profile_for_task(
+                store, TaskKind.ROTEIRO, override_profile_id=profile
+            )
+        except KeyError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
+        cfg = resolved.to_provider_config()
+
     with OpenAICompatibleProvider(cfg) as provider:
         router = AIRouter({TaskKind.ROTEIRO: provider})
         try:

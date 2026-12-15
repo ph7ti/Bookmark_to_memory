@@ -26,6 +26,7 @@ function wireTabs() {
       document.getElementById(`tab-${target}`).classList.add("active");
       if (target === "roteiros") void loadRoteiros();
       if (target === "curate") void loadActiveTab();
+      if (target === "config") void loadAIRouting();
     });
   });
 }
@@ -214,6 +215,57 @@ async function loadRoteiros() {
   }
 }
 
+async function loadAIRouting() {
+  const msg = document.getElementById("routing-msg");
+  const selects = {
+    catalog: document.getElementById("route-catalog"),
+    synthesis: document.getElementById("route-synthesis"),
+    roteiro: document.getElementById("route-roteiro"),
+  };
+  try {
+    const data = await apiFetch("/v1/ai/routing");
+    const profiles = data.profiles || [];
+    const routing = data.routing || {};
+    for (const [task, sel] of Object.entries(selects)) {
+      const options = ['<option value="">(não configurado)</option>'].concat(
+        profiles.map(
+          (p) =>
+            `<option value="${escapeHtml(p.id)}">${escapeHtml(p.id)} — ${escapeHtml(p.model)} (${escapeHtml(p.tier)})</option>`
+        )
+      );
+      sel.innerHTML = options.join("");
+      if (routing[task]) sel.value = routing[task];
+    }
+    msg.textContent =
+      profiles.length === 0
+        ? "Cadastre perfis no serviço local com 'b2m ai add-profile'."
+        : "";
+  } catch {
+    msg.textContent = "Conecte-se ao serviço local para listar perfis de IA.";
+  }
+}
+
+async function saveAIRouting(e) {
+  e.preventDefault();
+  const msg = document.getElementById("routing-msg");
+  const payload = {};
+  const c = document.getElementById("route-catalog").value;
+  const s = document.getElementById("route-synthesis").value;
+  const r = document.getElementById("route-roteiro").value;
+  if (c) payload.catalog = c;
+  if (s) payload.synthesis = s;
+  if (r) payload.roteiro = r;
+  try {
+    await apiFetch("/v1/ai/routing", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    msg.textContent = "Roteamento de IA atualizado no serviço local.";
+  } catch (err) {
+    msg.textContent = `Erro: ${err.message}`;
+  }
+}
+
 async function initConfigForm() {
   const cfg = await loadConfig();
   document.getElementById("cfg-url").value = cfg.serviceUrl;
@@ -231,10 +283,13 @@ async function initConfigForm() {
       });
       msg.textContent = "Configuração salva. Testando conexão...";
       await checkConnection();
+      await loadAIRouting();
     } catch (err) {
       msg.textContent = `Erro: ${err.message}`;
     }
   });
+
+  document.getElementById("routing-form").addEventListener("submit", saveAIRouting);
 
   document.getElementById("btn-sync-now").addEventListener("click", () => {
     const msg = document.getElementById("config-msg");

@@ -8,6 +8,25 @@ from bookmark_memory.ai.benchmark import (
     load_golden_dataset,
     render_benchmark_markdown,
 )
+from bookmark_memory.ai.catalog_triage import (
+    CATALOG_PROMPT_VERSION,
+    CatalogBatchSummary,
+    CatalogItemResult,
+    CatalogOutput,
+    catalog_bookmark,
+    catalog_pending_batch,
+)
+from bookmark_memory.ai.config import (
+    AIProfileConfig,
+    AIRoutingStore,
+    ConfiguredAIRouter,
+    TaskRoutingConfig,
+    load_routing_store,
+    resolve_profile_for_task,
+    save_routing_store,
+    set_task_routes,
+    upsert_profile,
+)
 from bookmark_memory.ai.embeddings import (
     LOCAL_HASH_EMBEDDING_MODEL,
     compute_local_hash_embedding,
@@ -32,6 +51,7 @@ from bookmark_memory.ai.router import (
 from bookmark_memory.ai.synthesis import (
     SYNTHESIS_PROMPT_VERSION,
     ExcerptCitation,
+    LoginPageDiscardedError,
     RelatedConcept,
     SynthesisOutput,
     SynthesisRunResult,
@@ -40,15 +60,23 @@ from bookmark_memory.ai.synthesis import (
 )
 
 __all__ = [
+    "AIProfileConfig",
     "AIRouter",
+    "AIRoutingStore",
     "BudgetExceededError",
     "BudgetGuard",
+    "CATALOG_PROMPT_VERSION",
     "CaseEvalResult",
+    "CatalogBatchSummary",
+    "CatalogItemResult",
+    "CatalogOutput",
+    "ConfiguredAIRouter",
     "CostSimulation",
     "ExcerptCitation",
     "GoldenCase",
     "LLMResponse",
     "LOCAL_HASH_EMBEDDING_MODEL",
+    "LoginPageDiscardedError",
     "ModelBenchmarkSummary",
     "OpenAICompatibleProvider",
     "ProviderConfig",
@@ -57,6 +85,9 @@ __all__ = [
     "SynthesisOutput",
     "SynthesisRunResult",
     "TaskKind",
+    "TaskRoutingConfig",
+    "catalog_bookmark",
+    "catalog_pending_batch",
     "compute_local_hash_embedding",
     "cosine_similarity",
     "evaluate_model_on_dataset",
@@ -64,8 +95,13 @@ __all__ = [
     "hybrid_search_bookmarks",
     "index_embeddings",
     "load_golden_dataset",
+    "load_routing_store",
     "render_benchmark_markdown",
+    "resolve_profile_for_task",
+    "save_routing_store",
+    "set_task_routes",
     "simulate_batch_cost",
     "synthesize_bookmark",
+    "upsert_profile",
     "verify_citation_grounding",
 ]

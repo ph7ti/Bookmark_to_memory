@@ -16,6 +16,10 @@ from typing import Annotated, Any
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from bookmark_memory.ai.config import (
+    load_routing_store,
+    set_task_routes,
+)
 from bookmark_memory.ai.embeddings import hybrid_search_bookmarks
 from bookmark_memory.api.security import LocalSecurityMiddleware, load_or_create_local_token
 from bookmark_memory.capture.pipeline import CapturePipeline
@@ -70,6 +74,12 @@ class TopicCreateRequest(BaseModel):
 
 class TopicAssignRequest(BaseModel):
     topic_slug: str = Field(..., min_length=1)
+
+
+class AIRoutingUpdateRequest(BaseModel):
+    catalog: str | None = None
+    synthesis: str | None = None
+    roteiro: str | None = None
 
 
 def create_app(data_dir: Path, *, api_token: str | None = None) -> FastAPI:
@@ -310,6 +320,32 @@ def create_app(data_dir: Path, *, api_token: str | None = None) -> FastAPI:
             "promoted": res.promoted,
             "resulting_trust_state": res.resulting_trust_state.value,
             "reason": res.reason,
+        }
+
+    @app.get("/v1/ai/routing")
+    def get_ai_routing() -> dict[str, Any]:
+        """Retorna perfis configurados (sem chaves) e o roteamento atual por tarefa."""
+        store = load_routing_store(data_dir)
+        return {
+            "profiles": [p.to_public_dict() for p in store.profiles.values()],
+            "routing": store.routing.model_dump(mode="json"),
+        }
+
+    @app.put("/v1/ai/routing")
+    def put_ai_routing(payload: AIRoutingUpdateRequest) -> dict[str, Any]:
+        """Seleciona qual perfil local/remoto já cadastrado atende cada tarefa."""
+        try:
+            store = set_task_routes(
+                data_dir,
+                catalog=payload.catalog,
+                synthesis=payload.synthesis,
+                roteiro=payload.roteiro,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "profiles": [p.to_public_dict() for p in store.profiles.values()],
+            "routing": store.routing.model_dump(mode="json"),
         }
 
     return app

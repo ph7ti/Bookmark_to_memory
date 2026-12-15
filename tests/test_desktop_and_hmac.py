@@ -228,8 +228,9 @@ def test_deploy_bundled_extension_injects_hmac_key_and_no_ai_secrets(tmp_path: P
 
     signing_js = (info.target_dir / "src" / "signing_config.js").read_text(encoding="utf-8")
     expected_key = load_or_create_signing_key(tmp_path)
-    assert expected_key in signing_js
-    assert "http://127.0.0.1:8765" in signing_js
+    assert "export const BUNDLED_CONFIG" in signing_js
+    assert '"serviceUrl": "http://127.0.0.1:8765"' in signing_js
+    assert f'"signingKey": "{expected_key}"' in signing_js
     # Garante que nenhuma chave de provedor de IA foi copiada para a extensão
     for ext_file in info.target_dir.rglob("*"):
         if ext_file.is_file():

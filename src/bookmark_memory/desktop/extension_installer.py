@@ -62,14 +62,14 @@ def locate_bundled_extension() -> Path:
 def _render_signing_config_js(*, signing_key: str, service_url: str) -> str:
     paired_at = datetime.now(UTC).isoformat()
     payload = {
+        "serviceUrl": service_url.rstrip("/"),
         "signingKey": signing_key,
-        "defaultServiceUrl": service_url.rstrip("/"),
         "pairedAt": paired_at,
     }
     return (
         "// Gerado automaticamente pelo aplicativo desktop Bookmark-to-Memory.\n"
         "// Mantem o pareamento HMAC-SHA256 sem token manual.\n"
-        f"export const B2M_SIGNING_CONFIG = Object.freeze({json.dumps(payload, indent=2)});\n"
+        f"export const BUNDLED_CONFIG = Object.freeze({json.dumps(payload, indent=2)});\n"
     )
 
 

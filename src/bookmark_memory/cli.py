@@ -1011,5 +1011,38 @@ def cmd_report_feedback(
             console.print(f"    - {reason}")
 
 
+@app.command("serve")
+def cmd_serve(
+    host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port")] = 8765,
+    data_dir: Annotated[Path, typer.Option("--data-dir")] = DEFAULT_DATA_DIR,
+    print_token: Annotated[
+        bool,
+        typer.Option("--print-token", help="Imprime o token Bearer local para parear a extensão."),
+    ] = False,
+) -> None:
+    """Inicia o serviço HTTP local em 127.0.0.1 para a extensão de navegador e harness."""
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        console.print(
+            "[red]Recusado:[/red] por segurança (PROJECT.md §22), "
+            "o serviço local só escuta em loopback (127.0.0.1 / localhost / ::1)."
+        )
+        raise typer.Exit(code=1)
+
+    import uvicorn
+
+    from bookmark_memory.api.app import create_app
+    from bookmark_memory.api.security import load_or_create_local_token
+
+    token = load_or_create_local_token(data_dir)
+    console.print(f"[green]Serviço local em[/green] http://{host}:{port}")
+    console.print(f"  Token armazenado em: {(data_dir / '.local_api_token').resolve()}")
+    if print_token:
+        console.print(f"  Bearer token: [bold]{token}[/bold]")
+
+    fastapi_app = create_app(data_dir, api_token=token)
+    uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
+
+
 if __name__ == "__main__":
     app()

@@ -18,6 +18,11 @@
 - Vocabulário: roteiro = especificação produzida aqui; skill = artefato do harness.
 
 ## Estado
-Etapas 1 (Fundação), 2 (Captura), 3 (Catálogo e busca), 4 (Síntese + benchmark empírico de modelos locais), 5 (Roteiros) e 6 (Retorno: ingestão de relatórios externos, auditoria append-only e feedback operacional) concluídas e verificadas.
-Resultados empíricos registrados em `benchmarks/results_local_v1.md`: `LFM2 1.2B Extract (Q8_0)` (100% JSON, 90% fidelidade, 6% invenção, 17,9s), `LFM3 1.7B (Q8_0)` (100% JSON, 97% fidelidade, 15% invenção, 35,9s) e `Qwen3 4B Instruct 2507 (Q4_K_M)` (100% JSON, 92% fidelidade, 0% invenção, 54,1s).
-Próxima e última etapa: Etapa 7 (Interface: API local FastAPI em 127.0.0.1 com token Bearer + validação de Host/Origin e extensão de navegador Chromium MV3 portável para Firefox como cliente fino).
+Todas as 7 etapas do roteiro fundador (`PROJECT.md §24`) foram concluídas, verificadas com testes automatizados e publicadas no GitHub (`https://github.com/ph7ti/Bookmark_to_memory`, GPLv3):
+1. Fundação (SQLite + CAS + máquina de confiança + contratos `roteiro.v1`/`relatorio.v1` + privacidade).
+2. Captura (importação HTML, coletor HTTP sem cookies/robots.txt/rate-limit, extração via CAS, SimHash e deduplicação em 3 camadas).
+3. Catálogo e busca (FTS5 BM25 + filtros estruturados, tópicos com soberania humana, espelho Markdown e importação explícita de notas Obsidian).
+4. Síntese (provedores OpenAI-compatible, roteador com hard gate de privacidade e orçamento, síntese versionada com citação verificável, busca híbrida RRF e benchmark empírico registrado em `benchmarks/results_local_v1.md`).
+5. Roteiros (geração ancorada em snapshots, revisão humana, versionamento e pacote de exportação para harness).
+6. Retorno (ingestão append-only de relatórios externos, auditoria e feedback operacional).
+7. Interface (serviço local FastAPI em `127.0.0.1` com Bearer + anti-DNS rebinding e extensão Chromium MV3 portável para Firefox como cliente fino).

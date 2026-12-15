@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bookmark_to_memory</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Bookmark_to_memory</h1>
+    <span id="conn-badge" class="badge badge-muted">offline</span>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="search">Consulta</button>
+    <button class="tab" data-tab="curate">Aba Atual</button>
+    <button class="tab" data-tab="roteiros">Roteiros</button>
+    <button class="tab" data-tab="config">Conexão</button>
+  </nav>
+
+  <main>
+    <section id="tab-search" class="panel active">
+      <form id="search-form" class="row">
+        <input id="search-q" type="text" placeholder="Buscar na memória (FTS5 ou híbrida)..." />
+        <select id="search-mode">
+          <option value="fts">FTS5</option>
+          <option value="hybrid">Híbrida</option>
+        </select>
+        <button type="submit">Buscar</button>
+      </form>
+      <div id="search-results" class="list"></div>
+    </section>
+
+    <section id="tab-curate" class="panel">
+      <div id="current-tab-info" class="meta-box">Carregando aba ativa...</div>
+      <form id="eval-form" class="stack">
+        <label>Por que este favorito foi salvo?
+          <input id="eval-why" type="text" placeholder="Ex.: procedimento confiável sem lock" />
+        </label>
+        <label>Confiança humana (1–5)
+          <input id="eval-conf" type="number" min="1" max="5" placeholder="4" />
+        </label>
+        <label>Notas pessoais
+          <textarea id="eval-notes" rows="3" placeholder="Contexto, limites, ambiente..."></textarea>
+        </label>
+        <label>Tópico (slug opcional)
+          <input id="eval-topic" type="text" placeholder="ex.: postgresql" />
+        </label>
+        <div class="row">
+          <button type="submit">Salvar avaliação humana</button>
+          <button id="btn-manual-snap" type="button" class="secondary">
+            Enviar snapshot desta aba
+          </button>
+        </div>
+      </form>
+      <p id="curate-msg" class="status-msg"></p>
+    </section>
+
+    <section id="tab-roteiros" class="panel">
+      <div class="row">
+        <button id="btn-refresh-roteiros" type="button">Atualizar roteiros</button>
+      </div>
+      <p class="hint">
+        A extensão permite revisar (<code>revisado</code>), nunca validar.
+        <code>validado_em_execucao</code> exige relatório do harness externo.
+      </p>
+      <div id="roteiros-list" class="list"></div>
+    </section>
+
+    <section id="tab-config" class="panel">
+      <form id="config-form" class="stack">
+        <label>URL do serviço local (somente loopback)
+          <input id="cfg-url" type="text" value="http://127.0.0.1:8765" />
+        </label>
+        <label>Token Bearer local (<code>.local_api_token</code> — nunca chave de IA!)
+          <input id="cfg-token" type="password" placeholder="Cole o token de b2m serve --print-token" />
+        </label>
+        <label>ID do perfil deste navegador
+          <input id="cfg-profile" type="text" value="chromium-default" />
+        </label>
+        <div class="row">
+          <button type="submit">Salvar conexão</button>
+          <button id="btn-sync-now" type="button" class="secondary">Sincronizar favoritos</button>
+        </div>
+      </form>
+      <p id="config-msg" class="status-msg"></p>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

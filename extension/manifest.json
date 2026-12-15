@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Bookmark_to_memory",
+  "version": "0.1.0",
+  "description": "Cliente fino para sincronizar favoritos, consultar sua memória operacional pessoal e curar fontes no serviço local.",
+  "permissions": [
+    "bookmarks",
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Bookmark_to_memory",
+    "default_popup": "src/popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "bookmark-to-memory@local.invalid",
+      "strict_min_version": "121.0"
+    }
+  }
+}

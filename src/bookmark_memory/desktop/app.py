@@ -29,6 +29,7 @@ from bookmark_memory.desktop.server_thread import LocalServerThread
 from bookmark_memory.desktop.settings import (
     DesktopSettings,
     default_data_dir,
+    list_saved_env_keys,
     load_desktop_settings,
     load_local_env,
     save_desktop_settings,
@@ -461,9 +462,8 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
     )
 
     ttk.Label(form, text="Variável de API key:").grid(row=2, column=0, sticky="w", pady=3)
-    ttk.Entry(form, textvariable=prof_env_var).grid(
-        row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=3
-    )
+    env_combo = ttk.Combobox(form, textvariable=prof_env_var, state="normal")
+    env_combo.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=3)
 
     ttk.Label(form, text="API key (salva em .env):").grid(row=3, column=0, sticky="w", pady=3)
     api_key_entry = ttk.Entry(form, textvariable=prof_key_var, show="*")
@@ -472,6 +472,14 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
     ttk.Label(form, text="Nome do modelo:").grid(row=4, column=0, sticky="w", pady=3)
     model_combo = ttk.Combobox(form, textvariable=prof_model_var, state="normal")
     model_combo.grid(row=4, column=1, sticky="ew", padx=(8, 6), pady=3)
+
+    def _refresh_env_key_combo() -> None:
+        saved_keys = list_saved_env_keys(controller.data_dir)
+        # Exibe opções selecionáveis quando há chaves salvas no .env (especialmente >1)
+        env_combo["values"] = saved_keys
+        if saved_keys and prof_env_var.get().strip() not in saved_keys:
+            if not prof_env_var.get().strip():
+                prof_env_var.set(saved_keys[0])
 
     def _resolve_current_api_key(env_name: str, typed_key: str) -> str:
         if typed_key:
@@ -513,9 +521,7 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
                 if models:
                     if prof_model_var.get().strip() not in models:
                         prof_model_var.set(models[0])
-                    ai_msg_var.set(
-                        f"{prefix_msg}{len(models)} modelo(s) carregado(s) do servidor."
-                    )
+                    ai_msg_var.set(f"{prefix_msg}{len(models)} modelo(s) carregado(s) do servidor.")
                 else:
                     ai_msg_var.set(
                         f"{prefix_msg}Servidor respondeu sem modelos listados em /models."
@@ -524,6 +530,20 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
             root.after(0, _on_ok)
 
         threading.Thread(target=_worker, name="b2m-fetch-models", daemon=True).start()
+
+    def _on_env_key_selected(_evt: Any = None) -> None:
+        env_name = prof_env_var.get().strip()
+        if not env_name:
+            return
+        saved = load_local_env(controller.data_dir, inject_os_environ=False).get(env_name, "")
+        if saved:
+            suffix = f"••••{saved[-4:]}" if len(saved) >= 4 else "••••"
+            _fetch_models_async(
+                saved,
+                prefix_msg=f"Chave '{env_name}' ({suffix}) selecionada. ",
+            )
+
+    env_combo.bind("<<ComboboxSelected>>", _on_env_key_selected)
 
     def _save_api_key_and_fetch() -> None:
         env_name = prof_env_var.get().strip() or "B2M_AI_API_KEY"
@@ -534,10 +554,11 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
         try:
             set_local_env_var(controller.data_dir, env_name, typed_key)
             prof_key_var.set("")
+            _refresh_env_key_combo()
         except Exception as err:
             messagebox.showerror("Erro ao gravar API Key", str(err), parent=root)
             return
-        _fetch_models_async(typed_key, prefix_msg="API Key gravada em .env. ")
+        _fetch_models_async(typed_key, prefix_msg=f"API Key '{env_name}' gravada em .env. ")
 
     save_key_btn = ttk.Button(form, text="Gravar API Key", command=_save_api_key_and_fetch)
     save_key_btn.grid(row=3, column=2, sticky="ew", pady=3)
@@ -546,6 +567,7 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
     fetch_models_btn = ttk.Button(form, text="Buscar modelos", command=_fetch_models_async)
     fetch_models_btn.grid(row=4, column=2, sticky="ew", pady=3)
     form.columnconfigure(1, weight=1)
+    _refresh_env_key_combo()
 
     def _save_profile() -> None:
         try:
@@ -554,6 +576,7 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
             if typed_key:
                 set_local_env_var(controller.data_dir, env_name, typed_key)
                 prof_key_var.set("")
+                _refresh_env_key_combo()
             profile = AIProfileConfig(
                 id=prof_id_var.get().strip(),
                 provider_name="llama.cpp",
@@ -619,6 +642,7 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
         _refresh_status()
         _refresh_stats()
         _refresh_ai_combos()
+        _refresh_env_key_combo()
         root.deiconify()
         root.lift()
         root.focus_force()

@@ -31,6 +31,7 @@ from bookmark_memory.desktop.extension_installer import (
 from bookmark_memory.desktop.server_thread import LocalServerThread
 from bookmark_memory.desktop.settings import (
     DesktopSettings,
+    list_saved_env_keys,
     load_desktop_settings,
     load_local_env,
     save_desktop_settings,
@@ -245,10 +246,12 @@ def test_desktop_settings_env_and_linux_autostart(tmp_path: Path) -> None:
     assert reloaded.allow_lan is True
     assert reloaded.effective_bind_host() == "0.0.0.0"
 
-    # .env local
+    # .env local (múltiplas chaves selecionáveis)
     set_local_env_var(tmp_path, "B2M_TEST_KEY", "abc123")
+    set_local_env_var(tmp_path, "OPENAI_API_KEY", "sk-test-9999")
     loaded_env = load_local_env(tmp_path, inject_os_environ=False)
     assert loaded_env["B2M_TEST_KEY"] == "abc123"
+    assert list_saved_env_keys(tmp_path) == ["B2M_TEST_KEY", "OPENAI_API_KEY"]
 
     # Autostart Linux em diretório temporário
     autostart_dir = tmp_path / "autostart"

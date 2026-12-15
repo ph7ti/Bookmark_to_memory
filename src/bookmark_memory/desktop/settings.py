@@ -100,6 +100,11 @@ def load_local_env(data_dir: Path, *, inject_os_environ: bool = True) -> dict[st
     return loaded
 
 
+def list_saved_env_keys(data_dir: Path) -> list[str]:
+    """Retorna os nomes (ordenados) das chaves gravadas em `<data_dir>/.env`."""
+    return sorted(load_local_env(data_dir, inject_os_environ=False).keys())
+
+
 def set_local_env_var(data_dir: Path, key: str, value: str) -> Path:
     """Grava/atualiza uma variável em `<data_dir>/.env` com permissão restrita (0600)."""
     clean_key = key.strip()

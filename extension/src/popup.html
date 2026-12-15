@@ -13,14 +13,52 @@
   </header>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="search">Consulta</button>
+    <button class="tab active" data-tab="select">Selecionar</button>
+    <button class="tab" data-tab="search">Consulta</button>
     <button class="tab" data-tab="curate">Aba Atual</button>
     <button class="tab" data-tab="roteiros">Roteiros</button>
     <button class="tab" data-tab="config">Conexão</button>
   </nav>
 
   <main>
-    <section id="tab-search" class="panel active">
+    <section id="tab-select" class="panel active">
+      <div class="stack">
+        <label>Pasta de favoritos
+          <select id="folder-select">
+            <option value="">Todas as pastas</option>
+          </select>
+        </label>
+
+        <div class="row between">
+          <label class="inline-check">
+            <input id="chk-subfolders" type="checkbox" checked />
+            Incluir subpastas
+          </label>
+          <span id="select-counter" class="badge badge-muted">0 selecionados</span>
+        </div>
+
+        <div class="row">
+          <input id="url-filter" type="text" placeholder="Filtrar URLs por título ou domínio..." />
+          <button id="btn-check-all" type="button" class="secondary">Marcar todos</button>
+          <button id="btn-uncheck-all" type="button" class="secondary">Desmarcar</button>
+        </div>
+
+        <div id="folder-url-list" class="list checklist"></div>
+
+        <label class="inline-check">
+          <input id="chk-run-catalog" type="checkbox" />
+          Rodar triagem IA (<code>catalog</code>) após extrair
+        </label>
+
+        <div class="row">
+          <button id="btn-sync-selected" type="button" class="secondary">Sincronizar selecionados</button>
+          <button id="btn-extract-selected" type="button">Extrair selecionados agora</button>
+        </div>
+      </div>
+      <p id="select-msg" class="status-msg"></p>
+    </section>
+
+    <section id="tab-search" class="panel">
       <form id="search-form" class="row">
         <input id="search-q" type="text" placeholder="Buscar na memória (FTS5 ou híbrida)..." />
         <select id="search-mode">
@@ -81,11 +119,11 @@
         </label>
         <div class="row">
           <button type="submit">Salvar conexão</button>
-          <button id="btn-sync-now" type="button" class="secondary">Sincronizar favoritos</button>
+          <button id="btn-sync-now" type="button" class="secondary">Sincronizar tudo</button>
         </div>
       </form>
       <p id="config-msg" class="status-msg"></p>
-      <hr style="border:0;border-top:1px solid #334155;margin:10px 0;" />
+      <hr class="divider" />
       <form id="routing-form" class="stack">
         <div class="hint">
           <strong>Roteamento de IA (perfis do serviço local):</strong> escolha modelos distintos

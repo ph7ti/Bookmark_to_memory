@@ -181,7 +181,21 @@ def test_local_api_end_to_end_extension_and_harness_workflow(tmp_path: Path) -> 
     assert search_res.json()["count"] == 1
     assert search_res.json()["hits"][0]["bookmark_id"] == bm_id
 
-    # 5. Roteiro: revisão via API (sintetizado -> revisado) e relatório via POST /v1/reports
+    # 5. Processamento seletivo (extração apenas dos IDs selecionados)
+    proc_res = client.post(
+        "/v1/bookmarks/process",
+        headers=auth,
+        json={
+            "bookmark_ids": [bm_id],
+            "capture": False,
+            "extract": True,
+            "run_catalog": False,
+        },
+    )
+    assert proc_res.status_code == 200
+    assert proc_res.json()["processed"] == 1
+
+    # 6. Roteiro: revisão via API (sintetizado -> revisado) e relatório via POST /v1/reports
     repo = app.state.repo
     spec = RoteiroSpec(
         roteiro_id="enable-sqlite-wal",

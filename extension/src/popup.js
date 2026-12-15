@@ -1,7 +1,17 @@
 import { apiFetch, loadConfig, saveConfig } from "./api.js";
 
+const PREFS_KEY = "selectionPrefs";
+
 let activeTab = null;
 let activeBookmarkId = null;
+let folderItems = [];
+let excludedUrlSet = new Set();
+
+function sendBg(message) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(message, (resp) => resolve(resp || { ok: false }));
+  });
+}
 
 function setStatusBadge(online, text) {
   const el = document.getElementById("conn-badge");
@@ -16,6 +26,25 @@ function escapeHtml(str) {
     .replaceAll(">", "&gt;");
 }
 
+async function loadSelectionPrefs() {
+  const stored = await chrome.storage.local.get([PREFS_KEY]);
+  return (
+    stored[PREFS_KEY] || {
+      selectedFolderId: "",
+      includeSubfolders: true,
+      allowedFolderIds: [],
+      excludedUrls: [],
+    }
+  );
+}
+
+async function saveSelectionPrefs(partial) {
+  const current = await loadSelectionPrefs();
+  const next = { ...current, ...partial };
+  await chrome.storage.local.set({ [PREFS_KEY]: next });
+  return next;
+}
+
 function wireTabs() {
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -24,6 +53,8 @@ function wireTabs() {
       document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
       document.getElementById(`tab-${target}`).classList.add("active");
+      if (target === "select") void loadFoldersAndItems();
+      if (target === "search") void runSearch();
       if (target === "roteiros") void loadRoteiros();
       if (target === "curate") void loadActiveTab();
       if (target === "config") void loadAIRouting();
@@ -39,6 +70,158 @@ async function checkConnection() {
     setStatusBadge(false, "offline / token");
   }
 }
+
+/* ---------- Aba 1: Selecionar pasta e URLs ---------- */
+
+function getFilteredFolderItems() {
+  const filter = (document.getElementById("url-filter").value || "").trim().toLowerCase();
+  if (!filter) return folderItems;
+  return folderItems.filter(
+    (it) =>
+      (it.title || "").toLowerCase().includes(filter) ||
+      (it.url || "").toLowerCase().includes(filter) ||
+      (it.folder_path || "").toLowerCase().includes(filter)
+  );
+}
+
+function getSelectedItems() {
+  return folderItems.filter((it) => !excludedUrlSet.has(it.url));
+}
+
+function updateSelectCounter() {
+  const selectedCount = getSelectedItems().length;
+  const counter = document.getElementById("select-counter");
+  counter.textContent = `${selectedCount} / ${folderItems.length} selecionados`;
+  counter.className = `badge ${selectedCount > 0 ? "badge-ok" : "badge-muted"}`;
+}
+
+function renderFolderUrlList() {
+  const container = document.getElementById("folder-url-list");
+  const visible = getFilteredFolderItems();
+  if (visible.length === 0) {
+    container.innerHTML = "<div class='hint'>Nenhuma URL nesta pasta / filtro.</div>";
+    updateSelectCounter();
+    return;
+  }
+
+  container.innerHTML = visible
+    .map((it, idx) => {
+      const checked = !excludedUrlSet.has(it.url);
+      return `
+      <label class="url-item ${checked ? "" : "unchecked"}" data-url="${escapeHtml(it.url)}">
+        <input type="checkbox" class="url-chk" data-idx="${idx}" ${checked ? "checked" : ""} />
+        <div class="url-info">
+          <div class="url-title">${escapeHtml(it.title)}</div>
+          <div class="url-sub">${escapeHtml(it.url)}</div>
+        </div>
+      </label>`;
+    })
+    .join("");
+
+  container.querySelectorAll(".url-item").forEach((row) => {
+    const chk = row.querySelector(".url-chk");
+    const url = row.dataset.url;
+    chk.addEventListener("change", async () => {
+      if (chk.checked) {
+        excludedUrlSet.delete(url);
+        row.classList.remove("unchecked");
+      } else {
+        excludedUrlSet.add(url);
+        row.classList.add("unchecked");
+      }
+      updateSelectCounter();
+      await saveSelectionPrefs({ excludedUrls: Array.from(excludedUrlSet) });
+    });
+  });
+
+  updateSelectCounter();
+}
+
+async function loadFolderBookmarks() {
+  const folderId = document.getElementById("folder-select").value;
+  const includeSub = document.getElementById("chk-subfolders").checked;
+  const resp = await sendBg({
+    type: "LIST_FOLDER_BOOKMARKS",
+    folderId,
+    includeSubfolders: includeSub,
+  });
+  folderItems = resp.ok ? resp.items || [] : [];
+  renderFolderUrlList();
+  await saveSelectionPrefs({
+    selectedFolderId: folderId,
+    includeSubfolders: includeSub,
+    allowedFolderIds: folderId ? [folderId] : [],
+  });
+}
+
+async function loadFoldersAndItems() {
+  const prefs = await loadSelectionPrefs();
+  excludedUrlSet = new Set(prefs.excludedUrls || []);
+  document.getElementById("chk-subfolders").checked = prefs.includeSubfolders !== false;
+
+  const resp = await sendBg({ type: "LIST_FOLDERS" });
+  const folders = resp.ok ? resp.folders || [] : [];
+  const sel = document.getElementById("folder-select");
+  const totalAll = folders.reduce((acc, f) => acc + (f.directCount || 0), 0);
+  sel.innerHTML = [
+    `<option value="">Todas as pastas (${totalAll})</option>`,
+    ...folders.map(
+      (f) =>
+        `<option value="${escapeHtml(f.id)}">${escapeHtml(f.path)} (${f.totalCount})</option>`
+    ),
+  ].join("");
+
+  if (prefs.selectedFolderId && folders.some((f) => f.id === prefs.selectedFolderId)) {
+    sel.value = prefs.selectedFolderId;
+  }
+  await loadFolderBookmarks();
+}
+
+async function syncOrExtractSelected(shouldProcess) {
+  const msg = document.getElementById("select-msg");
+  const selected = getSelectedItems();
+  if (selected.length === 0) {
+    msg.textContent = "Marque ao menos uma URL antes de continuar.";
+    return;
+  }
+
+  msg.textContent = `Sincronizando ${selected.length} URL(s) selecionada(s)...`;
+  const resp = await sendBg({ type: "SYNC_SELECTED_BOOKMARKS", items: selected });
+  if (!resp.ok) {
+    msg.textContent = `Erro: ${resp.error || "falha ao sincronizar"}`;
+    return;
+  }
+
+  const s = resp.summary;
+  if (!shouldProcess) {
+    msg.textContent = `Sincronizado: ${s.created} novos, ${s.updated} atualizados.`;
+    await checkConnection();
+    return;
+  }
+
+  const runCatalog = document.getElementById("chk-run-catalog").checked;
+  msg.textContent = `Extraindo ${s.bookmarkIds.length} favorito(s) no serviço local...`;
+  try {
+    const proc = await apiFetch("/v1/bookmarks/process", {
+      method: "POST",
+      body: JSON.stringify({
+        bookmark_ids: s.bookmarkIds,
+        capture: true,
+        extract: true,
+        run_catalog: runCatalog,
+      }),
+    });
+    const extra = runCatalog
+      ? ` | Catálogo IA: ${proc.cataloged} ok, ${proc.discarded_login} login`
+      : "";
+    msg.textContent = `Concluído: ${proc.captured} capturado(s), ${proc.extracted} extraído(s)${extra}.`;
+    await checkConnection();
+  } catch (err) {
+    msg.textContent = `Erro na extração: ${err.message}`;
+  }
+}
+
+/* ---------- Aba 2: Consulta ---------- */
 
 async function runSearch(e) {
   if (e) e.preventDefault();
@@ -75,6 +258,8 @@ async function runSearch(e) {
   }
 }
 
+/* ---------- Aba 3: Aba Atual ---------- */
+
 async function loadActiveTab() {
   const infoEl = document.getElementById("current-tab-info");
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -85,7 +270,6 @@ async function loadActiveTab() {
   }
   infoEl.innerHTML = `<strong>${escapeHtml(activeTab.title || "")}</strong><br/>${escapeHtml(activeTab.url)}`;
 
-  // Garante que a URL atual exista como favorito via delta se o usuário salvar/capturar
   try {
     const cfg = await loadConfig();
     const res = await apiFetch("/v1/bookmarks/deltas", {
@@ -176,6 +360,8 @@ async function captureManualTabSnapshot() {
   }
 }
 
+/* ---------- Aba 4: Roteiros ---------- */
+
 async function loadRoteiros() {
   const container = document.getElementById("roteiros-list");
   container.textContent = "Carregando roteiros...";
@@ -214,6 +400,8 @@ async function loadRoteiros() {
     container.innerHTML = `<div class="status-msg">Erro: ${escapeHtml(err.message)}</div>`;
   }
 }
+
+/* ---------- Aba 5: Conexão e Roteamento de IA ---------- */
 
 async function loadAIRouting() {
   const msg = document.getElementById("routing-msg");
@@ -291,18 +479,17 @@ async function initConfigForm() {
 
   document.getElementById("routing-form").addEventListener("submit", saveAIRouting);
 
-  document.getElementById("btn-sync-now").addEventListener("click", () => {
+  document.getElementById("btn-sync-now").addEventListener("click", async () => {
     const msg = document.getElementById("config-msg");
-    msg.textContent = "Sincronizando árvore de favoritos...";
-    chrome.runtime.sendMessage({ type: "SYNC_ALL_BOOKMARKS" }, (resp) => {
-      if (resp && resp.ok) {
-        const s = resp.summary;
-        msg.textContent = `Sincronizado: ${s.created} novos, ${s.updated} atualizados (${s.total} lidos).`;
-        void checkConnection();
-      } else {
-        msg.textContent = `Erro: ${(resp && resp.error) || "falha desconhecida"}`;
-      }
-    });
+    msg.textContent = "Sincronizando árvore completa de favoritos...";
+    const resp = await sendBg({ type: "SYNC_ALL_BOOKMARKS" });
+    if (resp.ok) {
+      const s = resp.summary;
+      msg.textContent = `Sincronizado: ${s.created} novos, ${s.updated} atualizados (${s.total} lidos).`;
+      await checkConnection();
+    } else {
+      msg.textContent = `Erro: ${resp.error || "falha desconhecida"}`;
+    }
   });
 }
 
@@ -310,9 +497,26 @@ document.addEventListener("DOMContentLoaded", async () => {
   wireTabs();
   await initConfigForm();
   await checkConnection();
+  await loadFoldersAndItems();
+
+  document.getElementById("folder-select").addEventListener("change", () => void loadFolderBookmarks());
+  document.getElementById("chk-subfolders").addEventListener("change", () => void loadFolderBookmarks());
+  document.getElementById("url-filter").addEventListener("input", () => renderFolderUrlList());
+  document.getElementById("btn-check-all").addEventListener("click", async () => {
+    for (const it of getFilteredFolderItems()) excludedUrlSet.delete(it.url);
+    renderFolderUrlList();
+    await saveSelectionPrefs({ excludedUrls: Array.from(excludedUrlSet) });
+  });
+  document.getElementById("btn-uncheck-all").addEventListener("click", async () => {
+    for (const it of getFilteredFolderItems()) excludedUrlSet.add(it.url);
+    renderFolderUrlList();
+    await saveSelectionPrefs({ excludedUrls: Array.from(excludedUrlSet) });
+  });
+  document.getElementById("btn-sync-selected").addEventListener("click", () => void syncOrExtractSelected(false));
+  document.getElementById("btn-extract-selected").addEventListener("click", () => void syncOrExtractSelected(true));
+
   document.getElementById("search-form").addEventListener("submit", runSearch);
   document.getElementById("eval-form").addEventListener("submit", saveEvaluation);
   document.getElementById("btn-manual-snap").addEventListener("click", captureManualTabSnapshot);
   document.getElementById("btn-refresh-roteiros").addEventListener("click", loadRoteiros);
-  void runSearch();
 });

@@ -16,11 +16,16 @@ from typing import Annotated, Any
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from bookmark_memory.ai.catalog_triage import catalog_bookmark
 from bookmark_memory.ai.config import (
+    ConfiguredAIRouter,
     load_routing_store,
+    resolve_profile_for_task,
     set_task_routes,
 )
-from bookmark_memory.ai.embeddings import hybrid_search_bookmarks
+from bookmark_memory.ai.embeddings import hybrid_search_bookmarks, index_embeddings
+from bookmark_memory.ai.router import TaskKind
+from bookmark_memory.ai.synthesis import LoginPageDiscardedError
 from bookmark_memory.api.security import LocalSecurityMiddleware, load_or_create_local_token
 from bookmark_memory.capture.pipeline import CapturePipeline
 from bookmark_memory.catalog.curation import inspect_bookmark
@@ -80,6 +85,13 @@ class AIRoutingUpdateRequest(BaseModel):
     catalog: str | None = None
     synthesis: str | None = None
     roteiro: str | None = None
+
+
+class SelectiveProcessRequest(BaseModel):
+    bookmark_ids: list[str] = Field(..., min_length=1, max_length=200)
+    capture: bool = True
+    extract: bool = True
+    run_catalog: bool = False
 
 
 def create_app(data_dir: Path, *, api_token: str | None = None) -> FastAPI:
@@ -158,6 +170,57 @@ def create_app(data_dir: Path, *, api_token: str | None = None) -> FastAPI:
             "updated": updated,
             "skipped": skipped,
             "items": results,
+        }
+
+    @app.post("/v1/bookmarks/process")
+    def process_selected_bookmarks(payload: SelectiveProcessRequest) -> dict[str, Any]:
+        """Processa seletivamente apenas os bookmark_ids marcados na extensão."""
+        pipeline = CapturePipeline(repo)
+        unique_ids = list(dict.fromkeys(payload.bookmark_ids))
+        status_counts: dict[str, int] = {}
+        captured = 0
+        extracted = 0
+        cataloged = 0
+        discarded_login = 0
+        catalog_errors = 0
+
+        for bm_id in unique_ids:
+            if payload.capture:
+                cap = pipeline.capture_pending(bookmark_id=bm_id)
+                captured += cap.captured
+                for st, cnt in cap.status_counts.items():
+                    status_counts[st] = status_counts.get(st, 0) + cnt
+            if payload.extract:
+                ext = pipeline.extract_pending(bookmark_id=bm_id)
+                extracted += ext.extracted
+
+        if extracted > 0:
+            index_embeddings(repo)
+
+        if payload.run_catalog:
+            store = load_routing_store(data_dir)
+            try:
+                resolved = resolve_profile_for_task(store, TaskKind.CATALOG)
+            except KeyError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            with ConfiguredAIRouter(store, task_overrides={TaskKind.CATALOG: resolved.id}) as rtr:
+                for bm_id in unique_ids:
+                    try:
+                        catalog_bookmark(repo, rtr, bm_id, max_chars=resolved.max_chars)
+                        cataloged += 1
+                    except LoginPageDiscardedError:
+                        discarded_login += 1
+                    except (KeyError, ValueError):
+                        catalog_errors += 1
+
+        return {
+            "processed": len(unique_ids),
+            "captured": captured,
+            "extracted": extracted,
+            "status_counts": status_counts,
+            "cataloged": cataloged,
+            "discarded_login": discarded_login,
+            "catalog_errors": catalog_errors,
         }
 
     @app.post("/v1/bookmarks/{bookmark_id}/snapshot-manual")

@@ -16,43 +16,36 @@ from bookmark_memory.domain.enums import CaptureStatus, PrivacyClass, SynthesisT
 from bookmark_memory.domain.privacy import PrivacyOverride
 from bookmark_memory.storage.repository import FoundationRepository
 
-SYNTHESIS_PROMPT_VERSION = "synthesis-v1.1"
+SYNTHESIS_PROMPT_VERSION = "synthesis-v1.2"
 
 SYNTHESIS_SYSTEM_PROMPT = """Você é um analista técnico para uma memória operacional pessoal.
-Analise APENAS o texto fornecido da fonte capturada. NUNCA invente comandos, versões,
-tecnologias ou afirmações que não estejam explicitamente presentes no texto.
+Analise APENAS o texto fornecido da fonte capturada. Extraia conhecimento operacional real:
+comandos, parâmetros, pré-requisitos, riscos e procedimentos explicitamente presentes no texto.
+NUNCA invente informações e NUNCA devolva textos genéricos ou exemplos do esquema.
 
-Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo exatamente esta estrutura:
-{
-  "is_login_page": true ou false,
-  "summary": "Resumo objetivo em português (2 a 4 frases) fiel ao texto.",
-  "key_points": ["Ponto prático 1", "Ponto prático 2"],
-  "topics": ["slug-topico-1", "slug-topico-2"],
-  "detected_tech": ["tecnologia1", "tecnologia2"],
-  "citations": [
-    {
-      "quote": "trecho curto copiado literalmente da fonte (5 a 25 palavras)",
-      "claim": "o que este trecho sustenta"
-    }
-  ],
-  "relations": [
-    {
-      "concept": "conceito ou ferramenta relacionada presente no texto",
-      "relation": "tipo de relação (ex.: substitui, depende_de, diagnostica, configura)"
-    }
-  ]
-}
+Responda EXCLUSIVAMENTE com um objeto JSON válido contendo exatamente estas chaves:
+- "is_login_page": booleano (true se a página for tela de login, autenticação, SSO ou acesso
+  restrito sem conteúdo técnico real; caso contrário false).
+- "summary": string em português (2 a 4 frases objetivas resumindo o conteúdo técnico real).
+- "key_points": lista de strings com comandos, flags, conceitos ou passos práticos do texto.
+- "topics": lista de 1 a 4 slugs curtos em minúsculas (ex.: "kubernetes", "proxmox").
+- "detected_tech": lista de tecnologias/ferramentas explicitamente mencionadas no texto.
+- "citations": lista de objetos {"quote": string, "claim": string}, onde "quote" é trecho curto
+  copiado LITERALMENTE no idioma original da fonte (5 a 25 palavras) e "claim" explica o apoio.
+- "relations": lista de objetos {"concept": string, "relation": string}.
 
-Regras obrigatórias:
-- PRIMEIRO avalie se a página é uma tela de login, autenticação, SSO, Sign In, senha ou
-  acesso restrito sem conteúdo técnico real. Se for, responda `"is_login_page": true`!
-  Caso contrário, responda `"is_login_page": false`.
-- Cada `quote` em `citations` deve aparecer literalmente no texto da fonte.
-- Liste em `detected_tech` APENAS tecnologias explicitamente mencionadas no texto.
-- Use de 1 a 4 tópicos curtos em `topics`.
-- Não inclua texto fora do JSON."""
+Não inclua texto fora do objeto JSON."""
 
 _WS_RE = re.compile(r"\s+")
+
+_PLACEHOLDER_PATTERNS = (
+    "resumo objetivo em português",
+    "ponto prático 1",
+    "ponto prático 2",
+    "trecho curto copiado literalmente da fonte",
+    "o que este trecho sustenta",
+    "slug-topico-1",
+)
 
 
 class ExcerptCitation(BaseModel):
@@ -83,6 +76,14 @@ class SynthesisOutput(BaseModel):
     detected_tech: list[str] = Field(default_factory=list)
     citations: list[ExcerptCitation] = Field(default_factory=list)
     relations: list[RelatedConcept] = Field(default_factory=list)
+
+    @field_validator("summary")
+    @classmethod
+    def _reject_prompt_placeholder_summary(cls, value: str) -> str:
+        lowered = value.strip().lower()
+        if any(pat in lowered for pat in _PLACEHOLDER_PATTERNS):
+            raise ValueError("Modelo ecoou placeholder do prompt em vez de sintetizar a fonte.")
+        return value.strip()
 
     @field_validator("key_points", mode="before")
     @classmethod
@@ -283,8 +284,8 @@ def synthesize_bookmark(
             f"Modelo {provenance.model!r} não retornou JSON válido: {llm_resp.cleaned_text[:200]!r}"
         )
 
-    output = SynthesisOutput.model_validate(llm_resp.parsed_json)
-    if output.is_login_page:
+    # Descarte antecipado de login (mesmo se o modelo omitir `summary`)
+    if llm_resp.parsed_json.get("is_login_page") is True:
         with repo.db.transaction() as conn:
             conn.execute(
                 """
@@ -302,6 +303,8 @@ def synthesize_bookmark(
         raise LoginPageDiscardedError(
             f"Favorito {bookmark_id!r} identificado como página de login pelo modelo e descartado."
         )
+
+    output = SynthesisOutput.model_validate(llm_resp.parsed_json)
 
     verified_citations = verify_citation_grounding(output.citations, clean_text)
     grounded_count = sum(1 for c in verified_citations if c["grounded"])

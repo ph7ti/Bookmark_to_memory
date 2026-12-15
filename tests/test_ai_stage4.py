@@ -367,3 +367,18 @@ def test_synthesis_discards_login_page_detected_by_model(tmp_path: Path) -> None
     assert row["capture_status"] == CaptureStatus.LOGIN.value
     assert row["privacy_class"] == PrivacyClass.AUTENTICADO.value
     assert repo.list_syntheses(SynthesisTargetType.BOOKMARK, bm.bookmark_id) == []
+
+
+def test_synthesis_output_rejects_prompt_placeholders() -> None:
+    from pydantic import ValidationError
+
+    from bookmark_memory.ai.synthesis import SynthesisOutput
+
+    with pytest.raises(ValidationError, match="placeholder"):
+        SynthesisOutput.model_validate(
+            {
+                "is_login_page": False,
+                "summary": "Resumo objetivo em português (2 a 4 frases) fiel ao texto.",
+                "key_points": ["Ponto prático 1"],
+            }
+        )

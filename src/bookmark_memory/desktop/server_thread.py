@@ -55,6 +55,7 @@ class LocalServerThread:
             host=self.host,
             port=self.port,
             log_level="warning",
+            log_config=None,
             access_log=False,
         )
         server = uvicorn.Server(config)

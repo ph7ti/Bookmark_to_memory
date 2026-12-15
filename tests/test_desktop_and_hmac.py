@@ -260,6 +260,24 @@ def test_desktop_settings_env_and_linux_autostart(tmp_path: Path) -> None:
     assert is_autostart_enabled(autostart_dir=autostart_dir) is False
 
 
+def test_local_server_thread_works_when_stdout_stderr_are_none(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    """Garante compatibilidade com PyInstaller --windowed no Windows (sys.stdout/stderr = None)."""
+    import sys
+
+    monkeypatch.setattr(sys, "stdout", None)  # type: ignore[attr-defined]
+    monkeypatch.setattr(sys, "stderr", None)  # type: ignore[attr-defined]
+
+    port = _find_free_port()
+    server = LocalServerThread(tmp_path, host="127.0.0.1", port=port, allow_lan=False)
+    try:
+        assert server.start(wait_seconds=5.0) is True
+        assert server.is_running is True
+    finally:
+        server.stop()
+
+
 def test_local_server_thread_and_desktop_controller_lifecycle(tmp_path: Path) -> None:
     port = _find_free_port()
     server = LocalServerThread(tmp_path, host="127.0.0.1", port=port, allow_lan=False)

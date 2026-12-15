@@ -185,3 +185,52 @@ class OpenAICompatibleProvider:
         data = resp.json().get("data") or []
         ordered = sorted(data, key=lambda item: int(item.get("index", 0)))
         return [[float(v) for v in item["embedding"]] for item in ordered]
+
+
+def list_available_models(
+    base_url: str,
+    *,
+    api_key: str = "",
+    timeout_seconds: float = 10.0,
+    client: httpx.Client | None = None,
+) -> list[str]:
+    """Consulta `GET /models` em um servidor OpenAI-compatible (llama.cpp, Ollama, etc.)."""
+    clean_url = base_url.strip().rstrip("/")
+    if not clean_url:
+        raise ValueError("Informe a Base URL do servidor de IA.")
+
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+
+    owns_client = client is None
+    http = client or httpx.Client(base_url=clean_url, headers=headers, timeout=timeout_seconds)
+    try:
+        resp = http.get("/models", headers=headers if not owns_client else None)
+        resp.raise_for_status()
+        payload = resp.json()
+    finally:
+        if owns_client:
+            http.close()
+
+    raw_items: list[Any] = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            raw_items = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            raw_items = payload["models"]
+    elif isinstance(payload, list):
+        raw_items = payload
+
+    seen: set[str] = set()
+    models: list[str] = []
+    for item in raw_items:
+        model_id = ""
+        if isinstance(item, str):
+            model_id = item.strip()
+        elif isinstance(item, dict):
+            model_id = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        if model_id and model_id not in seen:
+            seen.add(model_id)
+            models.append(model_id)
+    return models

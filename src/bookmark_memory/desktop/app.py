@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 import threading
@@ -16,6 +17,7 @@ from bookmark_memory.ai.config import (
     set_task_routes,
     upsert_profile,
 )
+from bookmark_memory.ai.providers import list_available_models
 from bookmark_memory.desktop.autostart import is_autostart_enabled, set_autostart
 from bookmark_memory.desktop.extension_installer import (
     DeployedExtensionInfo,
@@ -447,25 +449,110 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
 
     form = ttk.Frame(tab_ai)
     form.pack(fill="x")
-    fields = [
-        ("ID do perfil:", prof_id_var, False),
-        ("Base URL (OpenAI-compat):", prof_url_var, False),
-        ("Nome do modelo:", prof_model_var, False),
-        ("Variável de API key:", prof_env_var, False),
-        ("API key (salva em .env):", prof_key_var, True),
-    ]
-    for row_idx, (label_text, var, is_secret) in enumerate(fields):
-        ttk.Label(form, text=label_text).grid(row=row_idx, column=0, sticky="w", pady=3)
-        ttk.Entry(form, textvariable=var, show="*" if is_secret else "").grid(
-            row=row_idx, column=1, sticky="ew", padx=8, pady=3
+
+    ttk.Label(form, text="ID do perfil:").grid(row=0, column=0, sticky="w", pady=3)
+    ttk.Entry(form, textvariable=prof_id_var).grid(
+        row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=3
+    )
+
+    ttk.Label(form, text="Base URL (OpenAI-compat):").grid(row=1, column=0, sticky="w", pady=3)
+    ttk.Entry(form, textvariable=prof_url_var).grid(
+        row=1, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=3
+    )
+
+    ttk.Label(form, text="Variável de API key:").grid(row=2, column=0, sticky="w", pady=3)
+    ttk.Entry(form, textvariable=prof_env_var).grid(
+        row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=3
+    )
+
+    ttk.Label(form, text="API key (salva em .env):").grid(row=3, column=0, sticky="w", pady=3)
+    api_key_entry = ttk.Entry(form, textvariable=prof_key_var, show="*")
+    api_key_entry.grid(row=3, column=1, sticky="ew", padx=(8, 6), pady=3)
+
+    ttk.Label(form, text="Nome do modelo:").grid(row=4, column=0, sticky="w", pady=3)
+    model_combo = ttk.Combobox(form, textvariable=prof_model_var, state="normal")
+    model_combo.grid(row=4, column=1, sticky="ew", padx=(8, 6), pady=3)
+
+    def _resolve_current_api_key(env_name: str, typed_key: str) -> str:
+        if typed_key:
+            return typed_key
+        saved_env = load_local_env(controller.data_dir, inject_os_environ=False)
+        return saved_env.get(env_name) or os.environ.get(env_name, "")
+
+    def _fetch_models_async(explicit_key: str | None = None, *, prefix_msg: str = "") -> None:
+        base_url = prof_url_var.get().strip()
+        env_name = prof_env_var.get().strip() or "B2M_AI_API_KEY"
+        api_key = (
+            explicit_key
+            if explicit_key is not None
+            else _resolve_current_api_key(env_name, prof_key_var.get().strip())
         )
+        if not base_url:
+            ai_msg_var.set("Informe a Base URL antes de buscar modelos.")
+            return
+
+        fetch_models_btn.configure(state="disabled")
+        ai_msg_var.set(f"{prefix_msg}Consultando modelos disponíveis em {base_url}...")
+
+        def _worker() -> None:
+            try:
+                models = list_available_models(base_url, api_key=api_key, timeout_seconds=10.0)
+            except Exception as err:
+                err_msg = f"Não foi possível listar modelos em {base_url}: {err}"
+
+                def _on_err() -> None:
+                    fetch_models_btn.configure(state="normal")
+                    ai_msg_var.set(err_msg)
+
+                root.after(0, _on_err)
+                return
+
+            def _on_ok() -> None:
+                fetch_models_btn.configure(state="normal")
+                model_combo["values"] = models
+                if models:
+                    if prof_model_var.get().strip() not in models:
+                        prof_model_var.set(models[0])
+                    ai_msg_var.set(
+                        f"{prefix_msg}{len(models)} modelo(s) carregado(s) do servidor."
+                    )
+                else:
+                    ai_msg_var.set(
+                        f"{prefix_msg}Servidor respondeu sem modelos listados em /models."
+                    )
+
+            root.after(0, _on_ok)
+
+        threading.Thread(target=_worker, name="b2m-fetch-models", daemon=True).start()
+
+    def _save_api_key_and_fetch() -> None:
+        env_name = prof_env_var.get().strip() or "B2M_AI_API_KEY"
+        typed_key = prof_key_var.get().strip()
+        if not typed_key:
+            ai_msg_var.set("Digite uma API key para gravar em .env (ou clique em Buscar modelos).")
+            return
+        try:
+            set_local_env_var(controller.data_dir, env_name, typed_key)
+            prof_key_var.set("")
+        except Exception as err:
+            messagebox.showerror("Erro ao gravar API Key", str(err), parent=root)
+            return
+        _fetch_models_async(typed_key, prefix_msg="API Key gravada em .env. ")
+
+    save_key_btn = ttk.Button(form, text="Gravar API Key", command=_save_api_key_and_fetch)
+    save_key_btn.grid(row=3, column=2, sticky="ew", pady=3)
+    api_key_entry.bind("<Return>", lambda _evt: _save_api_key_and_fetch())
+
+    fetch_models_btn = ttk.Button(form, text="Buscar modelos", command=_fetch_models_async)
+    fetch_models_btn.grid(row=4, column=2, sticky="ew", pady=3)
     form.columnconfigure(1, weight=1)
 
     def _save_profile() -> None:
         try:
             env_name = prof_env_var.get().strip() or "B2M_AI_API_KEY"
-            if prof_key_var.get().strip():
-                set_local_env_var(controller.data_dir, env_name, prof_key_var.get().strip())
+            typed_key = prof_key_var.get().strip()
+            if typed_key:
+                set_local_env_var(controller.data_dir, env_name, typed_key)
                 prof_key_var.set("")
             profile = AIProfileConfig(
                 id=prof_id_var.get().strip(),
@@ -477,7 +564,12 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
             )
             upsert_profile(controller.data_dir, profile)
             _refresh_ai_combos()
-            ai_msg_var.set(f"Perfil '{profile.id}' salvo com sucesso.")
+            if typed_key:
+                _fetch_models_async(
+                    typed_key, prefix_msg=f"Perfil '{profile.id}' salvo e API Key gravada. "
+                )
+            else:
+                ai_msg_var.set(f"Perfil '{profile.id}' salvo com sucesso.")
         except Exception as err:
             messagebox.showerror("Erro ao salvar perfil", str(err), parent=root)
 

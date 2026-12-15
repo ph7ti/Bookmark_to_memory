@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
+from bookmark_memory.ai.providers import list_available_models
 from bookmark_memory.api.app import create_app
 from bookmark_memory.api.security import (
     compute_request_signature,
@@ -258,6 +259,36 @@ def test_desktop_settings_env_and_linux_autostart(tmp_path: Path) -> None:
     assert "Exec=/usr/local/bin/Bookmark_to_memory" in desktop_entry
     set_autostart(False, autostart_dir=autostart_dir)
     assert is_autostart_enabled(autostart_dir=autostart_dir) is False
+
+
+def test_list_available_models_parses_openai_and_sends_auth_header() -> None:
+    captured_headers: dict[str, str] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_headers.update(dict(request.headers))
+        assert request.url.path == "/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": "qwen3.5-4b", "object": "model"},
+                    {"id": "qwen3.5-9b", "object": "model"},
+                    {"id": "qwen3.5-4b", "object": "model"},
+                ],
+            },
+        )
+
+    transport = httpx.MockTransport(_handler)
+    with httpx.Client(base_url="http://127.0.0.1:8082/v1", transport=transport) as client:
+        models = list_available_models(
+            "http://127.0.0.1:8082/v1",
+            api_key="my-test-key",
+            client=client,
+        )
+
+    assert models == ["qwen3.5-4b", "qwen3.5-9b"]
+    assert captured_headers.get("authorization") == "Bearer my-test-key"
 
 
 def test_local_server_thread_works_when_stdout_stderr_are_none(

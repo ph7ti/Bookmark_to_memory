@@ -153,6 +153,9 @@ class OpenAICompatibleProvider:
         choices = data.get("choices") or []
         message = choices[0].get("message", {}) if choices else {}
         raw_text = str(message.get("content") or "")
+        # Alguns modelos thinking no llama.cpp (--jinja) colocam saída parcial em reasoning_content
+        if not raw_text.strip() and message.get("reasoning_content"):
+            raw_text = str(message.get("reasoning_content") or "")
         usage = data.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)

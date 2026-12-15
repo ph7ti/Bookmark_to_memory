@@ -13,6 +13,7 @@ build/
 
 # Local runtime data (never commit personal bookmarks, snapshots, or DB)
 data/
+favoritos_*.html
 *.db
 *.db-shm
 *.db-wal

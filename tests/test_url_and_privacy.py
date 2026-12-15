@@ -62,6 +62,24 @@ def test_normalize_url_preserves_non_default_ports() -> None:
             False,
             CaptureStatus.LOGIN,
         ),
+        (
+            "https://rancher.interno.srmasset.com/login",
+            PrivacyClass.AUTENTICADO,
+            False,
+            CaptureStatus.LOGIN,
+        ),
+        (
+            "https://company.sharepoint.com/sites/TI/Shared%20Documents",
+            PrivacyClass.AUTENTICADO,
+            False,
+            CaptureStatus.LOGIN,
+        ),
+        (
+            "https://app.interno.empresa.com.br/status",
+            PrivacyClass.INTERNO,
+            True,
+            CaptureStatus.PENDENTE,
+        ),
     ],
 )
 def test_classify_url_privacy_deterministic(

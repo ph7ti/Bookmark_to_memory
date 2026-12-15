@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from bookmark_memory.ai.router import AIRouter, TaskKind
 from bookmark_memory.catalog.topics import assign_topic, create_or_get_topic, slugify
 from bookmark_memory.domain.contracts import Provenance
-from bookmark_memory.domain.enums import PrivacyClass, SynthesisTargetType
+from bookmark_memory.domain.enums import CaptureStatus, PrivacyClass, SynthesisTargetType
 from bookmark_memory.domain.privacy import PrivacyOverride
 from bookmark_memory.storage.repository import FoundationRepository
 
-SYNTHESIS_PROMPT_VERSION = "synthesis-v1.0"
+SYNTHESIS_PROMPT_VERSION = "synthesis-v1.1"
 
 SYNTHESIS_SYSTEM_PROMPT = """Você é um analista técnico para uma memória operacional pessoal.
 Analise APENAS o texto fornecido da fonte capturada. NUNCA invente comandos, versões,
@@ -22,6 +24,7 @@ tecnologias ou afirmações que não estejam explicitamente presentes no texto.
 
 Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo exatamente esta estrutura:
 {
+  "is_login_page": true ou false,
   "summary": "Resumo objetivo em português (2 a 4 frases) fiel ao texto.",
   "key_points": ["Ponto prático 1", "Ponto prático 2"],
   "topics": ["slug-topico-1", "slug-topico-2"],
@@ -41,6 +44,9 @@ Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo exatamente esta estr
 }
 
 Regras obrigatórias:
+- PRIMEIRO avalie se a página é uma tela de login, autenticação, SSO, Sign In, senha ou
+  acesso restrito sem conteúdo técnico real. Se for, responda `"is_login_page": true`!
+  Caso contrário, responda `"is_login_page": false`.
 - Cada `quote` em `citations` deve aparecer literalmente no texto da fonte.
 - Liste em `detected_tech` APENAS tecnologias explicitamente mencionadas no texto.
 - Use de 1 a 4 tópicos curtos em `topics`.
@@ -63,15 +69,63 @@ class RelatedConcept(BaseModel):
     relation: str = Field(..., min_length=1)
 
 
+class LoginPageDiscardedError(ValueError):
+    """Disparado quando o modelo identifica que o conteúdo capturado é uma página de login."""
+
+
 class SynthesisOutput(BaseModel):
     """Contrato estruturado esperado da camada de IA na síntese/catalogação."""
 
+    is_login_page: bool = False
     summary: str = Field(..., min_length=10)
     key_points: list[str] = Field(default_factory=list)
     topics: list[str] = Field(default_factory=list)
     detected_tech: list[str] = Field(default_factory=list)
     citations: list[ExcerptCitation] = Field(default_factory=list)
     relations: list[RelatedConcept] = Field(default_factory=list)
+
+    @field_validator("key_points", mode="before")
+    @classmethod
+    def _coerce_key_points(cls, value: Any) -> Any:
+        """Normaliza `key_points` quando modelos compactos retornam dicts em vez de strings."""
+        if not isinstance(value, list):
+            return []
+        normalized: list[str] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                normalized.append(item.strip())
+            elif isinstance(item, dict):
+                text = " — ".join(str(v).strip() for v in item.values() if str(v).strip())
+                if text:
+                    normalized.append(text)
+        return normalized
+
+    @field_validator("citations", mode="before")
+    @classmethod
+    def _coerce_string_citations(cls, value: Any) -> Any:
+        """Normaliza citações em string simples de modelos compactos para ExcerptCitation."""
+        if not isinstance(value, list):
+            return []
+        normalized: list[Any] = []
+        for item in value:
+            if isinstance(item, str) and len(item.strip()) >= 3:
+                normalized.append({"quote": item.strip(), "claim": "trecho citado da fonte"})
+            elif isinstance(item, dict):
+                normalized.append(item)
+        return normalized
+
+    @field_validator("relations", mode="before")
+    @classmethod
+    def _coerce_string_relations(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return []
+        normalized: list[Any] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                normalized.append({"concept": item.strip(), "relation": "relacionado"})
+            elif isinstance(item, dict):
+                normalized.append(item)
+        return normalized
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +227,7 @@ def synthesize_bookmark(
     *,
     task: TaskKind = TaskKind.SYNTHESIS,
     temperature: float = 0.1,
+    max_chars: int = 8000,
     apply_topics: bool = True,
     privacy_override: PrivacyOverride | None = None,
 ) -> SynthesisRunResult:
@@ -206,7 +261,12 @@ def synthesize_bookmark(
     title = str(row["title"] or row["normalized_url"])
     url = str(row["normalized_url"])
 
-    user_prompt = build_synthesis_user_prompt(title=title, url=url, clean_text=clean_text)
+    user_prompt = build_synthesis_user_prompt(
+        title=title,
+        url=url,
+        clean_text=clean_text,
+        max_chars=max_chars,
+    )
     llm_resp, provenance = router.invoke_json(
         task=task,
         privacy_classes=[privacy_class],
@@ -224,6 +284,25 @@ def synthesize_bookmark(
         )
 
     output = SynthesisOutput.model_validate(llm_resp.parsed_json)
+    if output.is_login_page:
+        with repo.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE bookmarks
+                SET capture_status = ?, privacy_class = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    CaptureStatus.LOGIN.value,
+                    PrivacyClass.AUTENTICADO.value,
+                    datetime.now(UTC).isoformat(),
+                    bookmark_id,
+                ),
+            )
+        raise LoginPageDiscardedError(
+            f"Favorito {bookmark_id!r} identificado como página de login pelo modelo e descartado."
+        )
+
     verified_citations = verify_citation_grounding(output.citations, clean_text)
     grounded_count = sum(1 for c in verified_citations if c["grounded"])
     summary_md = render_synthesis_markdown(

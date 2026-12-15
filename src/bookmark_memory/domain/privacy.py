@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -35,6 +36,30 @@ LOCAL_TLD_SUFFIXES = (
     ".arpa",
     ".private",
     ".test",
+)
+
+INTERNAL_SUBDOMAIN_LABELS = frozenset({"interno", "internal", "intranet", "lan", "corp"})
+
+LOGIN_HOST_EXACT = frozenset(
+    {
+        "login.microsoftonline.com",
+        "login.live.com",
+        "accounts.google.com",
+        "signin.aws.amazon.com",
+        "id.atlassian.com",
+    }
+)
+
+LOGIN_HOST_SUFFIXES = (
+    ".sharepoint.com",
+    ".okta.com",
+    ".auth0.com",
+)
+
+LOGIN_PATH_RE = re.compile(
+    r"/(login|signin|sign-in|log-in|user/login|auth/login|accounts/login|"
+    r"wp-login\.php|oauth2?/authorize|sso/login)(/|$|\?)",
+    re.IGNORECASE,
 )
 
 
@@ -99,7 +124,19 @@ def _is_internal_hostname(host: str) -> bool:
     # Hostname sem ponto (ex.: proxmox, nas, intranet, router)
     if "." not in lowered:
         return True
-    return any(lowered.endswith(suffix) for suffix in LOCAL_TLD_SUFFIXES)
+    if any(lowered.endswith(suffix) for suffix in LOCAL_TLD_SUFFIXES):
+        return True
+    labels = lowered.split(".")
+    return any(label in INTERNAL_SUBDOMAIN_LABELS for label in labels[:-1])
+
+
+def is_login_url(raw_url: str) -> bool:
+    """Detecta deterministicamente URLs de login/SSO que devem ser descartadas da captura."""
+    parts = urlsplit(raw_url.strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host in LOGIN_HOST_EXACT or any(host.endswith(suf) for suf in LOGIN_HOST_SUFFIXES):
+        return True
+    return bool(LOGIN_PATH_RE.search(parts.path or ""))
 
 
 def classify_url_privacy(raw_url: str) -> PrivacyDecision:
@@ -139,6 +176,14 @@ def classify_url_privacy(raw_url: str) -> PrivacyDecision:
             is_capturable=False,
             initial_capture_status=CaptureStatus.LOGIN,
             reason="URL contém credenciais embutidas; classificada como autenticado e bloqueada.",
+        )
+
+    if is_login_url(cleaned):
+        return PrivacyDecision(
+            privacy_class=PrivacyClass.AUTENTICADO,
+            is_capturable=False,
+            initial_capture_status=CaptureStatus.LOGIN,
+            reason=f"URL identificada como página de login/autenticação ({host}{parts.path}).",
         )
 
     if _is_internal_hostname(host):

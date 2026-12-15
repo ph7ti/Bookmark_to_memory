@@ -26,3 +26,5 @@ Todas as 7 etapas do roteiro fundador (`PROJECT.md §24`) foram concluídas, ver
 5. Roteiros (geração ancorada em snapshots, revisão humana, versionamento e pacote de exportação para harness).
 6. Retorno (ingestão append-only de relatórios externos, auditoria e feedback operacional).
 7. Interface (serviço local FastAPI em `127.0.0.1` com Bearer + anti-DNS rebinding e extensão Chromium MV3 portável para Firefox como cliente fino).
+
+Testes ponta a ponta em ambiente Proxmox (VM Browser + VM LLM `llama.cpp` com 12 modelos GGUF do HuggingFace e 18 favoritos reais) concluídos e registrados em `benchmarks/results_proxmox_e2e_v1.md`, com ajustes aplicados para detecção de login em 2 camadas, detecção de SPA (`apenas_js`), fallback `reasoning_content` e coerção tolerante de saída JSON.

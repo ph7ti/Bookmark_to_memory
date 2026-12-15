@@ -33,6 +33,7 @@ from bookmark_memory.ai.router import (
 )
 from bookmark_memory.ai.synthesis import (
     ExcerptCitation,
+    LoginPageDiscardedError,
     synthesize_bookmark,
     verify_citation_grounding,
 )
@@ -40,6 +41,7 @@ from bookmark_memory.capture.pipeline import CapturePipeline
 from bookmark_memory.catalog.search import SearchFilters
 from bookmark_memory.domain.enums import (
     CaptureMethod,
+    CaptureStatus,
     PrivacyClass,
     ProviderTier,
     SynthesisTargetType,
@@ -94,6 +96,38 @@ def test_extract_json_object_strips_think_and_code_fences() -> None:
     cleaned, parsed = extract_json_object(raw)
     assert "<think>" not in cleaned
     assert parsed == {"summary": "ok", "topics": ["pg"]}
+
+
+def test_provider_falls_back_to_reasoning_content_when_content_empty() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "thinking-local",
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "reasoning_content": (
+                                'pensando... {"is_login_page": true, "summary": "Login page"}'
+                            ),
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 30},
+            },
+        )
+
+    cfg = ProviderConfig(
+        name="llama.cpp",
+        tier=ProviderTier.LOCAL,
+        base_url="http://mock.local/v1",
+        model="thinking-local",
+    )
+    client = httpx.Client(base_url=cfg.base_url, transport=httpx.MockTransport(handler))
+    with OpenAICompatibleProvider(cfg, client=client) as provider:
+        resp = provider.chat_json(system_prompt="s", user_prompt="u")
+    assert resp.parsed_json == {"is_login_page": True, "summary": "Login page"}
 
 
 def test_router_enforces_privacy_hard_gate_and_budget_cap() -> None:
@@ -284,3 +318,52 @@ def test_benchmark_harness_evaluates_golden_dataset() -> None:
     md = render_benchmark_markdown([summary])
     assert "mock-bench" in md
     assert "| SIM | SIM |" in md
+
+
+def test_synthesis_discards_login_page_detected_by_model(tmp_path: Path) -> None:
+    db = Database(tmp_path / "memory.db")
+    db.migrate()
+    cas = ContentAddressedStore(tmp_path / "cas")
+    repo = FoundationRepository(db, cas)
+    repo.register_source_profile(profile_id="chrome", kind="chromium", label="Chrome")
+
+    bm = repo.upsert_bookmark_delta(
+        source_profile_id="chrome",
+        browser_guid="g-sso",
+        url="https://portal.example.org/workspace",
+        title="Portal Workspace",
+    )
+    repo.record_snapshot(
+        bookmark_id=bm.bookmark_id,
+        raw_content=(
+            b"<html><body><p>Sign in with your corporate SSO account to continue.</p></body></html>"
+        ),
+        content_type="text/html",
+        final_url="https://portal.example.org/workspace",
+        capture_method=CaptureMethod.HTTP_GET,
+    )
+    CapturePipeline(repo).extract_pending()
+
+    login_provider = _make_mock_provider(
+        {
+            "is_login_page": True,
+            "summary": "Tela de autenticação corporativa SSO sem conteúdo técnico.",
+            "key_points": [],
+            "topics": [],
+            "detected_tech": [],
+            "citations": [],
+            "relations": [],
+        },
+        model="mock-login-detector",
+    )
+    with pytest.raises(LoginPageDiscardedError):
+        synthesize_bookmark(repo, AIRouter({TaskKind.SYNTHESIS: login_provider}), bm.bookmark_id)
+
+    with repo.db.transaction() as conn:
+        row = conn.execute(
+            "SELECT capture_status, privacy_class FROM bookmarks WHERE id = ?",
+            (bm.bookmark_id,),
+        ).fetchone()
+    assert row["capture_status"] == CaptureStatus.LOGIN.value
+    assert row["privacy_class"] == PrivacyClass.AUTENTICADO.value
+    assert repo.list_syntheses(SynthesisTargetType.BOOKMARK, bm.bookmark_id) == []

@@ -14,7 +14,7 @@ from bookmark_memory.capture.robots import (
     RobotsPolicy,
 )
 from bookmark_memory.domain.enums import CaptureMethod, CaptureStatus, PrivacyClass
-from bookmark_memory.domain.privacy import can_auto_capture
+from bookmark_memory.domain.privacy import can_auto_capture, is_login_url
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
 
@@ -62,8 +62,15 @@ _JS_ONLY_NOSCRIPT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_LOGIN_TITLE_RE = re.compile(
+    r"<(?:title|h1)[^>]*>[^<]*(sign\s*in|log\s*in|fazer\s+login|entrar|autentica[cç][aã]o|"
+    r"single\s+sign-on|acessar\s+conta)[^<]*</(?:title|h1)>",
+    re.IGNORECASE,
+)
+
 _SPA_ROOT_RE = re.compile(
-    r'<div\s+[^>]*id=["\'](?:root|app|__next|__nuxt)["\'][^>]*>\s*</div>',
+    r'(<div\s+[^>]*id=["\'](?:root|app|__next|__nuxt)["\'][^>]*>\s*</div>|'
+    r"<app-root[^>]*>\s*</app-root>|data-reactroot|ng-app=)",
     re.IGNORECASE,
 )
 
@@ -100,24 +107,34 @@ def _classify_html_body(final_url: str, body_text: str) -> tuple[CaptureStatus, 
     if visible_len < 600 and any(marker in lowered for marker in _ANTIBOT_MARKERS):
         return CaptureStatus.BLOQUEIO, "Página retornou desafio anti-bot ou acesso negado."
 
-    # 2. Tela de login (redirecionou para /login ou formulário de senha com pouco texto)
+    # 2. Tela de login (redirecionou para /login ou host SSO ou formulário de senha)
     path = urlsplit(final_url).path
     has_password_input = 'type="password"' in lowered or "type='password'" in lowered
-    if _LOGIN_URL_RE.search(path) and (has_password_input or visible_len < 1200):
+    if is_login_url(final_url) or (
+        _LOGIN_URL_RE.search(path) and (has_password_input or visible_len < 1200)
+    ):
         return CaptureStatus.LOGIN, f"URL final {final_url!r} redirecionou para fluxo de login."
-    if has_password_input and visible_len < 400:
+    if has_password_input and visible_len < 600:
         return (
             CaptureStatus.LOGIN,
             "Página apresenta formulário de autenticação sem conteúdo aberto.",
+        )
+    if _LOGIN_TITLE_RE.search(body_text) and visible_len < 500:
+        return (
+            CaptureStatus.LOGIN,
+            "Título/cabeçalho indica tela de login sem conteúdo aberto.",
         )
 
     # 3. Paywall explícito
     if any(marker in lowered for marker in _PAYWALL_MARKERS):
         return CaptureStatus.PAYWALL, "Marcadores explícitos de paywall detectados."
 
-    # 4. Página apenas JavaScript (SPA vazia / noscript gate)
+    # 4. Página apenas JavaScript (SPA vazia, noscript gate ou shell só com <title> + <script>)
+    has_scripts = "<script" in lowered
     if visible_len < 120 and (
-        _JS_ONLY_NOSCRIPT_RE.search(body_text) or _SPA_ROOT_RE.search(body_text)
+        _JS_ONLY_NOSCRIPT_RE.search(body_text)
+        or _SPA_ROOT_RE.search(body_text)
+        or (has_scripts and visible_len < 80)
     ):
         return (
             CaptureStatus.APENAS_JS,

@@ -111,7 +111,7 @@
         <label>URL do serviço local (somente loopback)
           <input id="cfg-url" type="text" value="http://127.0.0.1:8765" />
         </label>
-        <label>Token Bearer local (<code>.local_api_token</code> — nunca chave de IA!)
+        <label><span>Token Bearer local (<code>.local_api_token</code> — nunca chave de IA!)</span>
           <input id="cfg-token" type="password" placeholder="Cole o token de b2m serve --print-token" />
         </label>
         <label>ID do perfil deste navegador
@@ -129,13 +129,13 @@
           <strong>Roteamento de IA (perfis do serviço local):</strong> escolha modelos distintos
           para triagem rápida e síntese/roteiros (chaves ficam apenas no serviço local).
         </div>
-        <label>Catálogo rápido / triagem (<code>catalog</code>)
+        <label><span>Catálogo rápido / triagem (<code>catalog</code>)</span>
           <select id="route-catalog"><option value="">(não configurado)</option></select>
         </label>
-        <label>Síntese operacional rica (<code>synthesis</code>)
+        <label><span>Síntese operacional rica (<code>synthesis</code>)</span>
           <select id="route-synthesis"><option value="">(não configurado)</option></select>
         </label>
-        <label>Geração de roteiros (<code>roteiro</code>)
+        <label><span>Geração de roteiros (<code>roteiro</code>)</span>
           <select id="route-roteiro"><option value="">(não configurado)</option></select>
         </label>
         <button type="submit">Salvar roteamento de IA</button>

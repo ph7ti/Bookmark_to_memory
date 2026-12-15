@@ -136,12 +136,14 @@ button:hover {
   max-height: 235px;
   border: 1px solid #1e293b;
   border-radius: 6px;
-  padding: 4px;
+  padding: 5px;
   background: #0b1220;
+  overflow-x: hidden;
 }
 
 .url-item {
   display: flex;
+  flex-direction: row;
   align-items: flex-start;
   gap: 8px;
   padding: 6px 8px;
@@ -149,6 +151,7 @@ button:hover {
   border-radius: 6px;
   background: #162033;
   cursor: pointer;
+  width: 100%;
 }
 
 .url-item.unchecked {

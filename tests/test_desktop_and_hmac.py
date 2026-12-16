@@ -346,5 +346,47 @@ def test_local_server_thread_and_desktop_controller_lifecycle(tmp_path: Path) ->
         assert stats["bookmarks"] == 0
         # Garante que get_db_stats lê corretamente o memory.db criado pela API
         assert (ctrl.data_dir / "memory.db").is_file()
+
+        # Insere um favorito via API HMAC e valida Explorar Memória + exportação Markdown
+        signing_key = load_or_create_signing_key(ctrl.data_dir)
+        delta_body = json.dumps(
+            {
+                "profile_id": "test-prof",
+                "profile_kind": "chromium",
+                "profile_label": "Test",
+                "items": [
+                    {
+                        "browser_guid": "g1",
+                        "url": "https://example.org/guia-sqlite",
+                        "title": "Guia SQLite FTS5",
+                        "folder_path": "Dev/DB",
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        r_delta = httpx.post(
+            f"http://127.0.0.1:{ctrl_port}/v1/bookmarks/deltas",
+            content=delta_body,
+            headers={
+                "Content-Type": "application/json",
+                **_hmac_headers(signing_key, "POST", "/v1/bookmarks/deltas", delta_body),
+            },
+            timeout=5.0,
+        )
+        assert r_delta.status_code == 200
+
+        listed = ctrl.list_bookmarks_for_explorer("SQLite")
+        assert len(listed) == 1
+        bm_id = listed[0]["bookmark_id"]
+
+        detail = ctrl.get_bookmark_detail(bm_id)
+        assert detail["title"] == "Guia SQLite FTS5"
+        assert detail["normalized_url"] == "https://example.org/guia-sqlite"
+
+        export_dir, exported_count = ctrl.export_all_markdown(tmp_path / "md_out")
+        assert exported_count == 1
+        md_files = list(export_dir.glob("*.md"))
+        assert len(md_files) == 1
+        assert "Guia SQLite FTS5" in md_files[0].read_text(encoding="utf-8")
     finally:
         ctrl.shutdown()

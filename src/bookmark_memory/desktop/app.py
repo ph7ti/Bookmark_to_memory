@@ -8,16 +8,21 @@ import signal
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any
 
 from bookmark_memory.ai.config import (
     AIProfileConfig,
+    ConfiguredAIRouter,
     load_routing_store,
     set_task_routes,
     upsert_profile,
 )
 from bookmark_memory.ai.providers import list_available_models
+from bookmark_memory.ai.synthesis import synthesize_bookmark
+from bookmark_memory.catalog.curation import export_bookmark_markdown, inspect_bookmark
+from bookmark_memory.catalog.search import SearchFilters, search_bookmarks
 from bookmark_memory.desktop.autostart import is_autostart_enabled, set_autostart
 from bookmark_memory.desktop.extension_installer import (
     DeployedExtensionInfo,
@@ -35,7 +40,7 @@ from bookmark_memory.desktop.settings import (
     save_desktop_settings,
     set_local_env_var,
 )
-from bookmark_memory.domain.enums import ProviderTier
+from bookmark_memory.domain.enums import ProviderTier, SynthesisTargetType
 from bookmark_memory.storage.cas import ContentAddressedStore
 from bookmark_memory.storage.database import Database
 from bookmark_memory.storage.repository import FoundationRepository
@@ -113,10 +118,19 @@ class DesktopController:
         )
         return self.extension_info
 
-    def get_db_stats(self) -> dict[str, int]:
-        """Consulta contagens básicas na base SQLite local."""
+    def _open_repo(self) -> FoundationRepository | None:
         db_path = self.data_dir / "memory.db"
         if not db_path.is_file():
+            return None
+        db = Database(db_path)
+        db.migrate()
+        cas = ContentAddressedStore(self.data_dir / "cas")
+        return FoundationRepository(db, cas)
+
+    def get_db_stats(self) -> dict[str, int]:
+        """Consulta contagens básicas na base SQLite local."""
+        repo = self._open_repo()
+        if repo is None:
             return {
                 "bookmarks": 0,
                 "snapshots": 0,
@@ -124,10 +138,6 @@ class DesktopController:
                 "syntheses": 0,
                 "roteiros": 0,
             }
-        db = Database(db_path)
-        db.migrate()
-        cas = ContentAddressedStore(self.data_dir / "cas")
-        repo = FoundationRepository(db, cas)
         counts = repo.get_stats()
         return {
             "bookmarks": counts.get("bookmarks", 0),
@@ -136,6 +146,109 @@ class DesktopController:
             "syntheses": counts.get("syntheses", 0),
             "roteiros": counts.get("roteiros", 0),
         }
+
+    def list_bookmarks_for_explorer(
+        self, query: str = "", *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Lista favoritos capturados/catalogados para a aba Explorar Memória."""
+        repo = self._open_repo()
+        if repo is None:
+            return []
+        clean_q = query.strip()
+        hits = search_bookmarks(
+            repo,
+            SearchFilters(
+                query=clean_q or None,
+                deduplicate_groups=False,
+                limit=limit,
+            ),
+        )
+        if not hits and clean_q:
+            # Fallback para favoritos recém-sincronizados ainda não indexados no FTS5
+            all_hits = search_bookmarks(
+                repo,
+                SearchFilters(query=None, deduplicate_groups=False, limit=limit * 3),
+            )
+            needle = clean_q.lower()
+            hits = [
+                h
+                for h in all_hits
+                if needle in (h.title or "").lower()
+                or needle in (h.normalized_url or "").lower()
+                or any(needle in t.lower() for t in h.topics)
+            ][:limit]
+        return [
+            {
+                "bookmark_id": h.bookmark_id,
+                "title": h.title or h.normalized_url,
+                "normalized_url": h.normalized_url,
+                "capture_status": h.capture_status,
+                "privacy_class": h.privacy_class,
+                "topics": list(h.topics),
+            }
+            for h in hits
+        ]
+
+    def get_bookmark_detail(self, bookmark_id: str) -> dict[str, Any]:
+        """Carrega dossiê completo (texto extraído, síntese IA, tópicos e avaliação humana)."""
+        repo = self._open_repo()
+        if repo is None:
+            raise KeyError("Base SQLite ainda não inicializada.")
+        dossier = inspect_bookmark(repo, bookmark_id)
+        syntheses = repo.list_syntheses(SynthesisTargetType.BOOKMARK, bookmark_id)
+        latest_synth = syntheses[-1] if syntheses else None
+        title = (
+            (dossier.latest_extraction or {}).get("title")
+            or (dossier.source_refs[0]["title"] if dossier.source_refs else None)
+            or dossier.normalized_url
+        )
+        return {
+            "bookmark_id": dossier.bookmark_id,
+            "title": str(title),
+            "normalized_url": dossier.normalized_url,
+            "original_url": dossier.original_url,
+            "capture_status": dossier.capture_status.value,
+            "privacy_class": dossier.privacy_class.value,
+            "topics": [t.get("slug") or t.get("name") for t in dossier.topics],
+            "user_evaluation": dossier.user_evaluation,
+            "latest_extraction": dossier.latest_extraction,
+            "latest_synthesis": latest_synth,
+            "synthesis_count": dossier.synthesis_count,
+            "snapshot_count": len(dossier.snapshots),
+        }
+
+    def synthesize_bookmark_by_id(self, bookmark_id: str) -> Any:
+        """Executa síntese operacional via perfil `synthesis` configurado no roteamento."""
+        repo = self._open_repo()
+        if repo is None:
+            raise KeyError("Base SQLite ainda não inicializada.")
+        load_local_env(self.data_dir, inject_os_environ=True)
+        store = load_routing_store(self.data_dir)
+        with ConfiguredAIRouter(store) as router:
+            return synthesize_bookmark(repo, router, bookmark_id)
+
+    def export_single_markdown(self, bookmark_id: str, output_dir: Path | None = None) -> Path:
+        """Exporta um favorito específico em Markdown compatível com Obsidian."""
+        repo = self._open_repo()
+        if repo is None:
+            raise KeyError("Base SQLite ainda não inicializada.")
+        target = Path(output_dir) if output_dir else (self.data_dir / "markdown_mirror")
+        return export_bookmark_markdown(repo, bookmark_id, target)
+
+    def export_all_markdown(self, output_dir: Path | None = None) -> tuple[Path, int]:
+        """Exporta todos os favoritos da base para arquivos Markdown (espelho Obsidian)."""
+        target = Path(output_dir) if output_dir else (self.data_dir / "markdown_mirror")
+        target.mkdir(parents=True, exist_ok=True)
+        repo = self._open_repo()
+        if repo is None:
+            return target, 0
+        with repo.db.transaction() as conn:
+            rows = conn.execute("SELECT id FROM bookmarks ORDER BY updated_at DESC").fetchall()
+        exported = 0
+        for row in rows:
+            export_bookmark_markdown(repo, str(row["id"]), target)
+            exported += 1
+        return target, exported
 
     def shutdown(self) -> None:
         """Encerra o servidor local com segurança."""
@@ -201,7 +314,7 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
     """Executa o app minimizado no tray icon com janela de configuração em Tkinter."""
     try:
         import tkinter as tk
-        from tkinter import messagebox, ttk
+        from tkinter import filedialog, messagebox, ttk
 
         import pystray
     except Exception as exc:
@@ -213,8 +326,8 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
 
     root = tk.Tk()
     root.title("Bookmark-to-Memory — Configurações")
-    root.geometry("660x540")
-    root.minsize(600, 480)
+    root.geometry("800x600")
+    root.minsize(700, 520)
     root.configure(bg="#0f172a")
 
     style = ttk.Style(root)
@@ -599,7 +712,225 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
     ttk.Label(tab_ai, textvariable=ai_msg_var, style="Muted.TLabel").pack(anchor="w")
     _refresh_ai_combos()
 
-    # --- Aba 3: Base de Dados ---
+    # --- Aba 3: Explorar Memória ---
+    tab_explore = ttk.Frame(notebook, padding=12)
+    notebook.add(tab_explore, text="Explorar Memória")
+
+    explore_query_var = tk.StringVar(value="")
+    explore_msg_var = tk.StringVar(
+        value="Selecione um favorito à esquerda para ler o conteúdo extraído."
+    )
+    explore_items_cache: list[dict[str, Any]] = []
+    selected_bookmark_state: dict[str, str | None] = {"id": None, "url": None}
+
+    search_bar = ttk.Frame(tab_explore)
+    search_bar.pack(fill="x", pady=(0, 8))
+    search_entry = ttk.Entry(search_bar, textvariable=explore_query_var)
+    search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+    split_frame = ttk.Frame(tab_explore)
+    split_frame.pack(fill="both", expand=True)
+
+    left_pane = ttk.Frame(split_frame, width=260)
+    left_pane.pack(side="left", fill="y", padx=(0, 10))
+    left_pane.pack_propagate(False)
+
+    bm_listbox = tk.Listbox(
+        left_pane,
+        bg="#1e293b",
+        fg="#f8fafc",
+        selectbackground="#0284c7",
+        selectforeground="#ffffff",
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground="#334155",
+        font=("Segoe UI", 9),
+    )
+    bm_scroll = ttk.Scrollbar(left_pane, orient="vertical", command=bm_listbox.yview)
+    bm_listbox.configure(yscrollcommand=bm_scroll.set)
+    bm_listbox.pack(side="left", fill="both", expand=True)
+    bm_scroll.pack(side="right", fill="y")
+
+    right_pane = ttk.Frame(split_frame)
+    right_pane.pack(side="left", fill="both", expand=True)
+
+    detail_text = tk.Text(
+        right_pane,
+        wrap="word",
+        bg="#1e293b",
+        fg="#e2e8f0",
+        insertbackground="#e2e8f0",
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground="#334155",
+        font=("Consolas", 9),
+        padx=10,
+        pady=8,
+    )
+    detail_scroll = ttk.Scrollbar(right_pane, orient="vertical", command=detail_text.yview)
+    detail_text.configure(yscrollcommand=detail_scroll.set, state="disabled")
+    detail_text.pack(side="top", fill="both", expand=True)
+    detail_scroll.place(in_=detail_text, relx=1.0, rely=0.0, relheight=1.0, anchor="ne")
+
+    def _set_detail_text(content: str) -> None:
+        detail_text.configure(state="normal")
+        detail_text.delete("1.0", "end")
+        detail_text.insert("1.0", content)
+        detail_text.configure(state="disabled")
+
+    def _render_bookmark_detail(bookmark_id: str) -> None:
+        try:
+            d = controller.get_bookmark_detail(bookmark_id)
+        except Exception as err:
+            _set_detail_text(f"Erro ao carregar favorito: {err}")
+            return
+        selected_bookmark_state["id"] = d["bookmark_id"]
+        selected_bookmark_state["url"] = d["original_url"] or d["normalized_url"]
+
+        lines: list[str] = [
+            f"TÍTULO: {d['title']}",
+            f"URL: {d['normalized_url']}",
+            f"STATUS: {d['capture_status']} | PRIVACIDADE: {d['privacy_class']} | "
+            f"SNAPSHOTS: {d['snapshot_count']} | SÍNTESES: {d['synthesis_count']}",
+        ]
+        if d["topics"]:
+            lines.append(f"TÓPICOS: {', '.join(str(t) for t in d['topics'])}")
+        if d["user_evaluation"]:
+            ev = d["user_evaluation"]
+            lines.append("")
+            lines.append("=== AVALIAÇÃO HUMANA ===")
+            if ev.get("why_saved"):
+                lines.append(f"Por que foi salvo: {ev['why_saved']}")
+            if ev.get("confidence_level"):
+                lines.append(f"Confiança: {ev['confidence_level']}/5")
+            if ev.get("notes"):
+                lines.append(f"Notas: {ev['notes']}")
+
+        if d["latest_synthesis"]:
+            syn = d["latest_synthesis"]
+            lines.append("")
+            lines.append(f"=== SÍNTESE DE IA (v{syn.get('version', 1)}) ===")
+            if syn.get("summary_markdown"):
+                lines.append(str(syn["summary_markdown"]).strip())
+            elif syn.get("summary"):
+                lines.append(str(syn["summary"]).strip())
+
+        lines.append("")
+        lines.append("=== CONTEÚDO EXTRAÍDO ===")
+        ext = d["latest_extraction"]
+        if ext and ext.get("clean_text"):
+            lines.append(str(ext["clean_text"]).strip())
+        else:
+            lines.append("(Nenhum texto extraído ainda para este favorito.)")
+
+        _set_detail_text("\n".join(lines))
+
+    def _refresh_explorer() -> None:
+        explore_items_cache.clear()
+        bm_listbox.delete(0, "end")
+        items = controller.list_bookmarks_for_explorer(explore_query_var.get(), limit=150)
+        explore_items_cache.extend(items)
+        for item in items:
+            label = f"[{item['capture_status']}] {item['title']}"
+            bm_listbox.insert("end", label)
+        if items:
+            explore_msg_var.set(f"{len(items)} favorito(s) encontrado(s).")
+            bm_listbox.selection_set(0)
+            _render_bookmark_detail(items[0]["bookmark_id"])
+        else:
+            selected_bookmark_state["id"] = None
+            selected_bookmark_state["url"] = None
+            explore_msg_var.set("Nenhum favorito encontrado na base local.")
+            _set_detail_text(
+                "Nenhum dado extraído ainda.\n\n"
+                "Abra a extensão no navegador, selecione uma pasta/URLs e clique em "
+                "'Extrair selecionados agora'."
+            )
+
+    def _on_select_bookmark(_evt: Any = None) -> None:
+        sel = bm_listbox.curselection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if 0 <= idx < len(explore_items_cache):
+            _render_bookmark_detail(explore_items_cache[idx]["bookmark_id"])
+
+    bm_listbox.bind("<<ListboxSelect>>", _on_select_bookmark)
+    search_entry.bind("<Return>", lambda _evt: _refresh_explorer())
+
+    ttk.Button(search_bar, text="Buscar", command=_refresh_explorer).pack(side="left", padx=(0, 6))
+    ttk.Button(search_bar, text="Atualizar", command=_refresh_explorer).pack(side="left")
+
+    detail_actions = ttk.Frame(right_pane, padding=(0, 8, 0, 0))
+    detail_actions.pack(fill="x")
+
+    def _open_selected_url() -> None:
+        url = selected_bookmark_state.get("url")
+        if url:
+            webbrowser.open(url)
+
+    def _synthesize_selected_async() -> None:
+        bm_id = selected_bookmark_state.get("id")
+        if not bm_id:
+            explore_msg_var.set("Selecione um favorito antes de gerar síntese.")
+            return
+        synth_btn.configure(state="disabled")
+        explore_msg_var.set("Gerando síntese operacional via IA (aguarde)...")
+
+        def _worker() -> None:
+            try:
+                res = controller.synthesize_bookmark_by_id(bm_id)
+            except Exception as err:
+                err_txt = f"Falha ao gerar síntese: {err}"
+
+                def _on_err() -> None:
+                    synth_btn.configure(state="normal")
+                    explore_msg_var.set(err_txt)
+
+                root.after(0, _on_err)
+                return
+
+            def _on_ok() -> None:
+                synth_btn.configure(state="normal")
+                _render_bookmark_detail(bm_id)
+                _refresh_stats()
+                explore_msg_var.set(
+                    f"Síntese v{res.version} gerada "
+                    f"({res.grounded_citations}/{res.total_citations} citações verificadas)."
+                )
+
+            root.after(0, _on_ok)
+
+        threading.Thread(target=_worker, name="b2m-gui-synth", daemon=True).start()
+
+    def _export_selected_md() -> None:
+        bm_id = selected_bookmark_state.get("id")
+        if not bm_id:
+            return
+        try:
+            out_dir = Path(
+                export_dir_var.get().strip() or str(controller.data_dir / "markdown_mirror")
+            )
+            md_path = controller.export_single_markdown(bm_id, out_dir)
+            explore_msg_var.set(f"Exportado em: {md_path}")
+        except Exception as err:
+            messagebox.showerror("Erro ao exportar Markdown", str(err), parent=root)
+
+    ttk.Button(detail_actions, text="Abrir URL", command=_open_selected_url).pack(
+        side="left", padx=(0, 6)
+    )
+    synth_btn = ttk.Button(
+        detail_actions, text="Gerar Síntese (IA)", command=_synthesize_selected_async
+    )
+    synth_btn.pack(side="left", padx=(0, 6))
+    ttk.Button(detail_actions, text="Exportar este (.md)", command=_export_selected_md).pack(
+        side="left"
+    )
+    ttk.Label(tab_explore, textvariable=explore_msg_var, style="Muted.TLabel").pack(
+        anchor="w", pady=(6, 0)
+    )
+
+    # --- Aba 4: Base de Dados ---
     tab_db = ttk.Frame(notebook, padding=14)
     notebook.add(tab_db, text="Base de Dados")
 
@@ -632,6 +963,64 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
         command=lambda: open_folder_in_file_manager(controller.data_dir),
     ).pack(side="left")
 
+    ttk.Separator(tab_db, orient="horizontal").pack(fill="x", pady=14)
+    ttk.Label(
+        tab_db,
+        text="Exportação Markdown / Obsidian (espelho legível de uma via)",
+        font=("Segoe UI", 10, "bold"),
+    ).pack(anchor="w", pady=(0, 6))
+
+    export_dir_var = tk.StringVar(value=str(controller.data_dir / "markdown_mirror"))
+    export_msg_var = tk.StringVar(value="")
+
+    exp_row = ttk.Frame(tab_db)
+    exp_row.pack(fill="x", pady=(0, 8))
+    ttk.Entry(exp_row, textvariable=export_dir_var).pack(
+        side="left", fill="x", expand=True, padx=(0, 8)
+    )
+
+    def _choose_export_dir() -> None:
+        chosen = filedialog.askdirectory(
+            title="Escolher pasta para exportar Markdown / Obsidian",
+            initialdir=export_dir_var.get() or str(controller.data_dir),
+            parent=root,
+        )
+        if chosen:
+            export_dir_var.set(chosen)
+
+    ttk.Button(exp_row, text="Escolher pasta...", command=_choose_export_dir).pack(side="left")
+
+    exp_btns = ttk.Frame(tab_db)
+    exp_btns.pack(anchor="w")
+
+    def _export_all_md() -> None:
+        try:
+            out_dir = Path(
+                export_dir_var.get().strip() or str(controller.data_dir / "markdown_mirror")
+            )
+            target, count = controller.export_all_markdown(out_dir)
+            export_msg_var.set(f"{count} arquivo(s) .md exportado(s) em {target}")
+            if count > 0:
+                open_folder_in_file_manager(target)
+        except Exception as err:
+            messagebox.showerror("Erro ao exportar Markdown", str(err), parent=root)
+
+    ttk.Button(exp_btns, text="Exportar todos (.md)", command=_export_all_md).pack(
+        side="left", padx=(0, 8)
+    )
+    ttk.Button(
+        exp_btns,
+        text="Abrir pasta exportada",
+        command=lambda: open_folder_in_file_manager(
+            Path(export_dir_var.get().strip() or str(controller.data_dir / "markdown_mirror"))
+        ),
+    ).pack(side="left")
+    ttk.Label(tab_db, textvariable=export_msg_var, style="Muted.TLabel").pack(
+        anchor="w", pady=(8, 0)
+    )
+
+    _refresh_explorer()
+
     # --- Controle da janela + Tray Icon ---
     _refresh_status()
 
@@ -640,6 +1029,7 @@ def run_desktop_ui(controller: DesktopController, *, show_on_start: bool = False
         _refresh_stats()
         _refresh_ai_combos()
         _refresh_env_key_combo()
+        _refresh_explorer()
         root.deiconify()
         root.lift()
         root.focus_force()
